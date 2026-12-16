@@ -3,12 +3,15 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use revu_github::{GithubClient, GithubError};
-use revu_kernel::{PullRequestRef, RepoName};
+use revu_kernel::{PullRequestRef, RepoName, WebUrl};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::domain::{InboxFilter, InboxPage, PullRequestError, PullRequestSummary, ReviewDecision};
 use crate::port::outbound::PullRequestFinder;
+
+/// The only host whose links we hand to the browser.
+const WEB_HOST: &str = "github.com";
 
 /// How many pull requests one inbox tab shows.
 const PAGE_SIZE: u32 = 50;
@@ -116,12 +119,15 @@ fn summary_from_node(node: Value) -> Option<PullRequestSummary> {
     let id = PullRequestRef::new(repo, node.number)
         .inspect_err(|error| tracing::warn!(%error, "skipping search result"))
         .ok()?;
+    let url = WebUrl::parse(&node.url, WEB_HOST)
+        .inspect_err(|error| tracing::warn!(%error, "skipping search result"))
+        .ok()?;
     Some(PullRequestSummary {
         id,
         title: node.title,
         // A deleted account shows up as GitHub's "ghost" user.
         author: node.author.map_or_else(|| "ghost".to_owned(), |a| a.login),
-        url: node.url,
+        url,
         is_draft: node.is_draft,
         updated_at: node.updated_at,
         additions: node.additions,
@@ -229,6 +235,9 @@ mod tests {
         let mut traversal = node();
         traversal["repository"]["nameWithOwner"] = json!("o/../../user");
         assert!(summary_from_node(traversal).is_none());
+        let mut link = node();
+        link["url"] = json!("https://evil.example/o/r/pull/42");
+        assert!(summary_from_node(link).is_none());
         let mut zero = node();
         zero["number"] = json!(0);
         assert!(summary_from_node(zero).is_none());

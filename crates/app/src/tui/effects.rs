@@ -43,7 +43,7 @@ impl EffectRunner {
                 });
             }
             Effect::OpenUrl(url) => {
-                if let Err(error) = open::that_detached(&url) {
+                if let Err(error) = open::that_detached(url.as_str()) {
                     let _ = self
                         .tx
                         .send(Msg::EffectFailed(format!("could not open {url}: {error}")));

@@ -52,18 +52,11 @@ fn on_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
         KeyCode::Char(c @ '1'..='9') => return inbox.activate(c as usize - '1' as usize),
         KeyCode::Char('r') => return inbox.reload(),
         KeyCode::Char('o') => {
-            let Some(pr) = inbox.active().selected_item() else {
-                return Vec::new();
+            // `WebUrl` was checked where it entered: https on github.com only.
+            return match inbox.active().selected_item() {
+                Some(pr) => vec![Effect::OpenUrl(pr.url.clone())],
+                None => Vec::new(),
             };
-            // The URL comes from the server: hand only https links to the OS,
-            // never file:, javascript: or custom schemes.
-            if pr.url.starts_with("https://") {
-                return vec![Effect::OpenUrl(pr.url.clone())];
-            }
-            app.status = Some(Status::error(format!(
-                "Refusing to open a non-https link for {}",
-                pr.id
-            )));
         }
         KeyCode::Enter if inbox.active().selected_item().is_some() => {
             app.status = Some(Status::info(
@@ -79,7 +72,7 @@ fn on_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
 mod tests {
     use chrono::Utc;
     use crossterm::event::KeyEvent;
-    use revu_kernel::PullRequestRef;
+    use revu_kernel::{PullRequestRef, WebUrl};
     use revu_pull_requests::domain::{InboxFilter, InboxPage, PullRequestSummary};
 
     use super::*;
@@ -94,7 +87,11 @@ mod tests {
             id: PullRequestRef::new("o/r".parse().unwrap(), number).unwrap(),
             title: format!("PR {number}"),
             author: "octocat".into(),
-            url: format!("https://github.com/o/r/pull/{number}"),
+            url: WebUrl::parse(
+                &format!("https://github.com/o/r/pull/{number}"),
+                "github.com",
+            )
+            .unwrap(),
             is_draft: false,
             updated_at: Utc::now(),
             additions: 1,
@@ -225,16 +222,10 @@ mod tests {
         press(&mut app, KeyCode::Char('j'));
         assert_eq!(
             press(&mut app, KeyCode::Char('o')),
-            [Effect::OpenUrl("https://github.com/o/r/pull/8".into())]
+            [Effect::OpenUrl(
+                WebUrl::parse("https://github.com/o/r/pull/8", "github.com").unwrap()
+            )]
         );
-    }
-
-    #[test]
-    fn o_refuses_non_https_links() {
-        let mut app = loaded_app(&[7]);
-        app.inbox.active_mut().items[0].url = "file:///etc/passwd".into();
-        assert_eq!(press(&mut app, KeyCode::Char('o')), []);
-        assert!(app.status.as_ref().is_some_and(|s| s.is_error));
     }
 
     #[test]

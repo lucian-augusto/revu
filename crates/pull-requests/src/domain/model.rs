@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use revu_kernel::PullRequestRef;
+use revu_kernel::{PullRequestRef, WebUrl};
 
 /// Which slice of open pull requests the inbox shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -61,7 +61,7 @@ pub struct PullRequestSummary {
     pub id: PullRequestRef,
     pub title: String,
     pub author: String,
-    pub url: String,
+    pub url: WebUrl,
     pub is_draft: bool,
     pub updated_at: DateTime<Utc>,
     pub additions: u32,

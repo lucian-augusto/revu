@@ -113,7 +113,7 @@ mod tests {
     use chrono::{TimeDelta, Utc};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use revu_kernel::PullRequestRef;
+    use revu_kernel::{PullRequestRef, WebUrl};
     use revu_pull_requests::domain::{InboxFilter, InboxPage, PullRequestSummary, ReviewDecision};
 
     use super::*;
@@ -144,7 +144,7 @@ mod tests {
             id: PullRequestRef::new("acme/api".parse().unwrap(), number).unwrap(),
             title: title.into(),
             author: "octocat".into(),
-            url: String::new(),
+            url: WebUrl::parse("https://github.com/acme/api", "github.com").unwrap(),
             is_draft,
             updated_at: Utc::now() - TimeDelta::hours(3),
             additions: 120,

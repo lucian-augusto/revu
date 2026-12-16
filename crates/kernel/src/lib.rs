@@ -15,6 +15,8 @@ pub enum KernelError {
     InvalidPullRequestNumber,
     #[error("invalid commit hash `{0}`")]
     InvalidCommitSha(String),
+    #[error("refusing link `{0}`: only https links to {1} are allowed")]
+    UntrustedUrl(String, String),
 }
 
 /// GitHub's limit for repository names; account names are shorter.
@@ -101,6 +103,40 @@ impl PullRequestRef {
 impl fmt::Display for PullRequestRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}#{}", self.repo, self.number)
+    }
+}
+
+/// A web link that is safe to hand to the browser: `https`, on the expected
+/// host, with no credentials or custom port. Links come from GitHub data
+/// that other people write, so they are checked once, where they enter.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WebUrl(url::Url);
+
+impl WebUrl {
+    /// Accept `text` only if it is an https link to `host` (e.g. `github.com`).
+    pub fn parse(text: &str, host: &str) -> Result<Self, KernelError> {
+        let refuse = || KernelError::UntrustedUrl(text.to_owned(), host.to_owned());
+        let url = url::Url::parse(text).map_err(|_| refuse())?;
+        let trusted = url.scheme() == "https"
+            && url.host_str().is_some_and(|h| h.eq_ignore_ascii_case(host))
+            && url.port().is_none()
+            && url.username().is_empty()
+            && url.password().is_none();
+        if trusted {
+            Ok(Self(url))
+        } else {
+            Err(refuse())
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl fmt::Display for WebUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -207,6 +243,31 @@ mod tests {
             assert!(
                 bad.parse::<RepoName>().is_err(),
                 "{bad:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn web_urls_must_be_https_links_to_the_expected_host() {
+        let ok = WebUrl::parse("https://github.com/o/r/pull/1", "github.com").unwrap();
+        assert_eq!(ok.as_str(), "https://github.com/o/r/pull/1");
+        assert!(WebUrl::parse("https://GitHub.com/o/r", "github.com").is_ok());
+        for bad in [
+            "http://github.com/o/r",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "vscode://file/etc/passwd",
+            "https://evil.example/github.com",
+            "https://github.com.evil.example/o/r",
+            "https://github.com@evil.example/o/r",
+            "https://user:pass@github.com/o/r",
+            "https://github.com:8443/o/r",
+            "github.com/o/r",
+            "",
+        ] {
+            assert!(
+                WebUrl::parse(bad, "github.com").is_err(),
+                "{bad:?} should be refused"
             );
         }
     }

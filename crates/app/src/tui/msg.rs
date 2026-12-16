@@ -1,4 +1,5 @@
 use crossterm::event::KeyEvent;
+use revu_kernel::WebUrl;
 use revu_pull_requests::domain::{InboxFilter, InboxPage};
 
 /// Something that happened: input, time passing, or the result of an effect.
@@ -17,5 +18,5 @@ pub enum Msg {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     LoadInbox(InboxFilter),
-    OpenUrl(String),
+    OpenUrl(WebUrl),
 }
