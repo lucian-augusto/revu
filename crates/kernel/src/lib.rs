@@ -142,7 +142,10 @@ mod tests {
     #[test]
     fn rejects_malformed_repo_names() {
         for bad in ["", "rust", "/rust", "rust-lang/", "a/b/c", "a b/c"] {
-            assert!(bad.parse::<RepoName>().is_err(), "{bad:?} should be rejected");
+            assert!(
+                bad.parse::<RepoName>().is_err(),
+                "{bad:?} should be rejected"
+            );
         }
     }
 

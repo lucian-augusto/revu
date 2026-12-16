@@ -30,7 +30,10 @@ impl TokenSource for EnvTokenSource {
     }
 
     async fn token(&self) -> Option<String> {
-        std::env::var(&self.var).ok().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty())
+        std::env::var(&self.var)
+            .ok()
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty())
     }
 }
 
@@ -42,7 +45,9 @@ pub struct GhCliTokenSource {
 
 impl GhCliTokenSource {
     pub fn new(program: impl Into<String>) -> Self {
-        Self { program: program.into() }
+        Self {
+            program: program.into(),
+        }
     }
 }
 
@@ -96,7 +101,11 @@ impl ChainTokenSource {
 #[async_trait]
 impl TokenSource for ChainTokenSource {
     fn describe(&self) -> String {
-        self.sources.iter().map(|s| s.describe()).collect::<Vec<_>>().join(", ")
+        self.sources
+            .iter()
+            .map(|s| s.describe())
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     async fn token(&self) -> Option<String> {

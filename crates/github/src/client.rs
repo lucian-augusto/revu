@@ -35,15 +35,24 @@ impl GithubClient {
 
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, auth);
-        headers.insert(ACCEPT, HeaderValue::from_static("application/vnd.github+json"));
-        headers.insert("X-GitHub-Api-Version", HeaderValue::from_static("2022-11-28"));
+        headers.insert(
+            ACCEPT,
+            HeaderValue::from_static("application/vnd.github+json"),
+        );
+        headers.insert(
+            "X-GitHub-Api-Version",
+            HeaderValue::from_static("2022-11-28"),
+        );
 
         let http = reqwest::Client::builder()
             .user_agent(concat!("revu/", env!("CARGO_PKG_VERSION")))
             .default_headers(headers)
             .timeout(Duration::from_secs(30))
             .build()?;
-        Ok(Self { http, base_url: base_url.into().trim_end_matches('/').to_owned() })
+        Ok(Self {
+            http,
+            base_url: base_url.into().trim_end_matches('/').to_owned(),
+        })
     }
 
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, GithubError> {
@@ -94,7 +103,14 @@ impl GithubClient {
 
         let body = serde_json::json!({ "query": query, "variables": variables });
         let envelope: Envelope<T> = self.post("/graphql", &body).await?;
-        let messages = || envelope.errors.iter().map(|e| e.message.as_str()).collect::<Vec<_>>().join("; ");
+        let messages = || {
+            envelope
+                .errors
+                .iter()
+                .map(|e| e.message.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
         if !envelope.errors.is_empty() {
             tracing::warn!(errors = %messages(), "GraphQL returned errors");
         }
@@ -105,7 +121,11 @@ impl GithubClient {
     }
 
     fn url(&self, path: &str) -> String {
-        if path.starts_with("http") { path.to_owned() } else { format!("{}{path}", self.base_url) }
+        if path.starts_with("http") {
+            path.to_owned()
+        } else {
+            format!("{}{path}", self.base_url)
+        }
     }
 
     async fn send(&self, request: RequestBuilder) -> Result<Response, GithubError> {
@@ -126,8 +146,13 @@ impl GithubClient {
             StatusCode::TOO_MANY_REQUESTS => GithubError::RateLimited,
             StatusCode::FORBIDDEN if rate_limited => GithubError::RateLimited,
             StatusCode::NOT_FOUND => GithubError::NotFound(url),
-            StatusCode::FORBIDDEN | StatusCode::UNPROCESSABLE_ENTITY => GithubError::Rejected(message),
-            other => GithubError::Http { status: other.as_u16(), message },
+            StatusCode::FORBIDDEN | StatusCode::UNPROCESSABLE_ENTITY => {
+                GithubError::Rejected(message)
+            }
+            other => GithubError::Http {
+                status: other.as_u16(),
+                message,
+            },
         })
     }
 }
@@ -143,10 +168,16 @@ fn error_message(body: &str) -> String {
     let Ok(json) = serde_json::from_str::<serde_json::Value>(body) else {
         return body.chars().take(200).collect();
     };
-    let mut parts: Vec<String> = json["message"].as_str().map(str::to_owned).into_iter().collect();
+    let mut parts: Vec<String> = json["message"]
+        .as_str()
+        .map(str::to_owned)
+        .into_iter()
+        .collect();
     if let Some(errors) = json["errors"].as_array() {
         parts.extend(errors.iter().filter_map(|e| {
-            e.as_str().or_else(|| e["message"].as_str()).map(str::to_owned)
+            e.as_str()
+                .or_else(|| e["message"].as_str())
+                .map(str::to_owned)
         }));
     }
     parts.join(": ")
@@ -159,8 +190,12 @@ fn next_page(headers: &HeaderMap) -> Option<String> {
 fn parse_next_link(link: &str) -> Option<String> {
     link.split(',').find_map(|part| {
         let (url, rel) = part.split_once(';')?;
-        rel.contains("rel=\"next\"")
-            .then(|| url.trim().trim_start_matches('<').trim_end_matches('>').to_owned())
+        rel.contains("rel=\"next\"").then(|| {
+            url.trim()
+                .trim_start_matches('<')
+                .trim_end_matches('>')
+                .to_owned()
+        })
     })
 }
 
@@ -171,15 +206,24 @@ mod tests {
     #[test]
     fn finds_next_link() {
         let header = r#"<https://api.github.com/x?page=2>; rel="next", <https://api.github.com/x?page=5>; rel="last""#;
-        assert_eq!(parse_next_link(header).as_deref(), Some("https://api.github.com/x?page=2"));
+        assert_eq!(
+            parse_next_link(header).as_deref(),
+            Some("https://api.github.com/x?page=2")
+        );
         assert_eq!(parse_next_link(r#"<https://a/x?page=1>; rel="prev""#), None);
     }
 
     #[test]
     fn extracts_error_messages() {
         let body = r#"{"message":"Unprocessable Entity","errors":["Can not approve your own pull request"]}"#;
-        assert_eq!(error_message(body), "Unprocessable Entity: Can not approve your own pull request");
+        assert_eq!(
+            error_message(body),
+            "Unprocessable Entity: Can not approve your own pull request"
+        );
         let body = r#"{"message":"Validation Failed","errors":[{"message":"line must be part of the diff"}]}"#;
-        assert_eq!(error_message(body), "Validation Failed: line must be part of the diff");
+        assert_eq!(
+            error_message(body),
+            "Validation Failed: line must be part of the diff"
+        );
     }
 }
