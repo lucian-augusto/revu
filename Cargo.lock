@@ -1990,6 +1990,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "revu-editor"
+version = "0.1.0"
+dependencies = [
+ "crossterm",
+ "ratatui-core",
+ "unicode-segmentation",
+ "unicode-width",
+]
+
+[[package]]
 name = "revu-github"
 version = "0.1.0"
 dependencies = [
