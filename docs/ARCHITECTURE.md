@@ -55,6 +55,7 @@ crates/
 ├── pull-requests/   a feature module (hexagon): owns its domain, ports and adapters
 ├── …                one folder per feature (review/, ai-assistant/)
 └── shared/          shared libraries: no domain, no ports; used by features, owned by none
+    ├── editor/
     ├── github/
     └── kernel/
 ```
@@ -63,6 +64,7 @@ crates/
 |---|---|---|---|---|
 | `kernel` | `crates/shared/` | shared library | every crate, `domain/` included | Identity value objects: `RepoName`, `OrgName` (an organization's login, safe in a search query), `PullRequestRef`, `CommitSha`, `DiffSide`, `LineAnchor`, and `WebUrl` (an https link on the GitHub web host, the only kind revu hands to the browser). Each is validated when built. Plus `text::plain`, the filter for untrusted text that every crate must share. No I/O. |
 | `github` | `crates/shared/` | shared library | `adapter/` modules and `app` only, never `domain/` or `port/` | Authenticated REST + GraphQL client, pagination, error mapping, token discovery (chain of responsibility: `$GITHUB_TOKEN` → `$GH_TOKEN` → `gh auth token`). No business rules. |
+| `editor` | `crates/shared/` | shared library | `app` only (UI) | `revu-editor`: a multi-line text editor widget for ratatui that draws characters that show nothing (bidi controls, zero-width characters, escapes) as `⟨U+XXXX⟩` tokens. Depends on no revu crate, so it can be published on its own later. No I/O. |
 | `pull-requests` | `crates/` | feature | `app` | Inbox (PRs that involve me), PR details, changed files, diff parsing, existing comments and reviews. |
 | `review` | `crates/` | feature | `app` | Draft reviews (inline comments), verdict rules (approve / request changes / comment), publishing, conversation comments. |
 | `ai-assistant` | `crates/` | feature | `app` | AI review sessions: prompt policy, transcript, streaming agent events. |

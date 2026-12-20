@@ -40,8 +40,10 @@ The first phase that writes to GitHub. One PR per step:
        against), `Verdict`, `ReviewSubmission` (parse-don't-validate rules)
 2. [x] ports: `ReviewCommands` (in), `ReviewGateway` (out); GitHub adapter: one `POST …/reviews` per review
        (all or nothing), `POST …/issues/{n}/comments`; GitHub's refusals in plain words
-3. [ ] TUI: text editor (a small crate) and compose window, proven end to end with a conversation comment
-       (`C`, `Ctrl+S` posts, reload after)
+3. [ ] a. the text editor: `crates/shared/editor` (`revu-editor`), a crate of its own, built to be
+          published later; it shows hidden characters as `⟨U+XXXX⟩` tokens
+   [ ] b. TUI: the compose window, proven end to end with a conversation comment (`C`, `Ctrl+S` posts,
+          reload after)
 4. [ ] TUI: draft inline comments on the cursor line (`c`; the comment toggle moves to `h`), shown under
        the line as unsent, `d` deletes; kept per PR; quitting with drafts asks first (`q`, and `Ctrl+C`:
        with drafts, a second `Ctrl+C` quits; without, it quits at once as before)
@@ -60,7 +62,12 @@ Decisions:
   and after a timeout revu reloads and checks before a retry; pasted text arrives as text, never as keys.
 - What you see is what gets posted: the editor and the submit summary show hidden characters (bidi
   controls, zero-width characters) visibly, e.g. `⟨U+202E⟩`, rather than cleaning them only on screen.
-  So pasted (or, in Phase 4, AI-written) text can't carry them out under your name unseen.
+  So pasted (or, in Phase 4, AI-written) text can't carry them out under your name unseen. Emoji stay
+  whole: a joiner or variation selector is drawn as part of a well-formed emoji (❤️, 👩🏽‍💻), and as a
+  token anywhere else (a run of selectors after an emoji is a known way to hide data).
+- The editor is written in-house, as its own crate: no ratatui 0.30 editor could draw hidden characters
+  visibly. It depends on no revu crate, takes the list of hidden characters as a function (revu passes
+  the kernel's), and is published once its API has been used through Phases 3 and 4.
 - Live tests post to a private sandbox repo, each run with the owner's go-ahead. GitHub refuses to let an
   author approve or request changes on their own PR, so those two verdicts need a second account.
 - **Demo:** leave inline comments and submit a real review
