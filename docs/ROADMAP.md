@@ -107,7 +107,10 @@ Claude asks the owner first.
       spending, time and tool-use limits), its options checked first, prompt on stdin, stream-json events,
       cancel; tested with a fake `claude`
 - [ ] 4c TUI: *Assistant* tab with streaming transcript, spinner, cancel; `app/context.rs` mapping
-      (anti-corruption layer)
+      (anti-corruption layer). Done: the mapping, conversations per pull request, the cap in the config,
+      quitting cleanly on a closed terminal, and the tab (question line, `Esc` twice stops, `N` starts
+      over, continue at the cap). Left: its state on the PR list, the Summary and the status bar; a live
+      check
 - [ ] 4d "ask AI about this line" (`A` on the Files tab)
 - [ ] 4e local checkouts in config (a section of its own, `config/checkouts.rs`); revu runs git itself,
       offline (#19)

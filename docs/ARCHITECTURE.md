@@ -328,7 +328,8 @@ no second, weaker setup.
   revu adds `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
 - `GITHUB_TOKEN`, `GH_TOKEN`, `GH_ENTERPRISE_TOKEN` and every other credential are therefore absent. Claude on
   Bedrock, Vertex or Foundry would need its cloud credentials passed; that isn't supported yet.
-- Limits on each turn: spending (`--max-budget-usd`, $2 by default), time (15 minutes) and tool uses (100);
+- Limits on each turn: spending (`--max-budget-usd`: `[assistant] max_cost_per_turn`, $1.00 unless set),
+  time (15 minutes) and tool uses (100);
   revu kills the process past either of the last two, and when the reviewer cancels. The time limit and cancelling
   cover the whole turn, waits included. After its result, `claude` gets a few seconds to exit on its own (it may
   still be saving the conversation) before it is killed, and the result is shown once it's gone.
@@ -338,7 +339,10 @@ no second, weaker setup.
 **Output.**
 - AI text always becomes an **editable draft** in the review composer, marked as AI-written. Nothing is ever posted automatically.
 - Before a draft can be submitted, revu highlights external links and images. A Markdown image is fetched by every reader's browser, so it can leak data without anyone clicking.
-- Agent output is drawn through the same filter as PR text (`plain`), which removes control, bidi, zero-width and tag characters.
+- Agent output is drawn through the same filter as PR text (`plain`), which removes control, bidi, zero-width and tag characters:
+  its words, the tools it used and on what, and why a turn failed. Its words and a failure's text are drawn behind the gutter
+  (`│`), on every row, so they can't pass for revu's own lines, such as the offer to go on at the cap; a tool's line is cut
+  at the edge, after revu's `·`.
 
 **Prompt** (`PromptPolicy`, in the `ai-assistant` domain).
 - PR text goes through the same `plain` filter **before it enters the prompt**, not only before it is shown.
@@ -379,7 +383,7 @@ Screens: **Inbox** → **Pull request** (tabs: *Summary*, *Files*, *Assistant*) 
 | Inbox | `j/k` move · `Tab`/`1 2 3…` filter (5 with favourites) · `Enter` open · `o` open any pull request by name or link (the open box: the command line's parser, so the same checks; a paste is text, its line breaks dropped; a mistake keeps the box and says why) · `/` search: narrows every filter by name, title or author as typed (`↑/↓` and `Tab` still work; `Enter` keeps it, then `n`/`N` step through the matches, around the ends; `Esc` clears it) · `q` quit (with drafts, a second `q`; `Esc` clears a search first). After a review, comment or reply is posted (or may have been: no clear answer, or `Ctrl+Y`), going back to the list refreshes every tab that has loaded, the one shown first; at once if the answer comes after you went back; and once more 20 s after the post, as GitHub's search lags behind it (measured: 6–9 s for a comment, 17 s for a review; only the latest post's refresh counts, and if you're on a pull request then, it waits for you to go back). Not after a refusal, nor after only looking |
 | PR | `Tab`/`1-3` tabs · `q`/`Esc` back · `a` approve · `x` request changes · `s` comment: each opens the review window, which lists what it sends (verdict, commit, each draft) and keeps its summary on `Esc` · `C` conversation comment · on the Summary, `/` find in it as drawn (description, reviews, comments): the view goes to the first row with it as you type (`Enter` keeps it, `Esc` cancels back), then `n`/`N` the next and previous row, around the ends, and `Esc` clears it before it leaves |
 | Files | `j/k` line · `n/p` file · `Ctrl+d/u` page · `c` draft a comment on the line, or edit its draft (`Ctrl+S` saves it, nothing is sent; `Esc` asks before dropping text or changes) · `d` delete the line's draft · `D` delete all of the PR's drafts (both ask first) · `R` reply to a thread on the line, posted at once (`R` again in an empty reply: the line's next thread; `Esc` keeps it, `R` brings it back) · `h` hide or show others' comments (drafts stay) · `/` find in the diff, every file: the cursor goes to the first line with it as you type (`Enter` keeps it, `Esc` cancels back to where it was); once kept, `n`/`N` the next and previous line with it, across files and around the ends (`]`/`p` still change file), and `Esc` clears it before it leaves · `A` ask AI about this line |
-| Assistant | type + `Enter` send (empty Enter on a new session = full review) · `Esc` cancel/leave · `PgUp/PgDn` scroll |
+| Assistant | `Enter`/`i` write a question: `Enter` sends it, or with nothing typed reviews the whole pull request; `Esc` leaves the line, keeping the text (a paste keeps its line breaks) · while a turn runs, `Esc` twice stops it · at the cap, `Enter` continues for up to the cap again, `Esc` leaves it there · `N` twice deletes the conversation and starts a new one · `j/k`, `PgUp/PgDn`, `g/G` scroll; the view follows the end until scrolled up. The agent starts only on these keys, and a turn goes on while another pull request or the list is shown |
 | Compose modal | `Ctrl+S` post, or send the review (asks first about hidden characters, for a review on an older commit than the head, and after no clear answer from GitHub unless a look found it missing; then it looks once more before sending, as it may arrive late) · after no clear answer, the window says what a look at the pull request found, and `Ctrl+Y` takes it as arrived (a review's drafts that went with it are cleared) · `Esc` close, keeping the comment for `C` · `Ctrl+D` discard (asks first if there is text) · every other key edits; a paste is text. Leaving the pull request with a kept comment asks first |
 
 Drafts and AI sessions are kept **per PR**, so leaving a PR loses nothing. Drafts sit under their line
@@ -412,6 +416,8 @@ crates/app/src/tui/
 ├── view/           what every screen draws with: status bar, help popup, spinner,
 │                   `format` (untrusted text) and `hostile` (its test helper)
 ├── search.rs       the search box (`/`) and finding its text, for every screen
+├── assistant/      the AI assistant's conversations, one per PR (mod.rs: turns, stop, close),
+│                   and the Assistant tab: keys.rs · view.rs (transcript, question line)
 ├── inbox/          the PR list (main page): mod.rs (state) · update.rs · view.rs · sort_menu.rs
 └── pull_request/   an opened PR: mod.rs (state) · update.rs · view.rs (header, tabs)
     ├── summary.rs · summary_search.rs   the Summary tab, and finding text in it
