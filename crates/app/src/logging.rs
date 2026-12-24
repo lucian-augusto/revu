@@ -15,20 +15,42 @@ pub fn init() -> Result<PathBuf, String> {
         .ok_or("no cache directory for this user")?
         .join("revu");
     let (path, file) = open_log(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    let filter = filter(std::env::var("REVU_LOG").ok().as_deref());
+    let value = std::env::var("REVU_LOG").ok();
+    let (filter, understood) = filter(value.as_deref());
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(Mutex::new(file))
         .with_ansi(false)
         .try_init()
         .map_err(|error| error.to_string())?;
+    if !understood {
+        // Said in the log, the first place you look: an empty log would
+        // read as "nothing happened".
+        tracing::warn!(
+            REVU_LOG = value.as_deref().unwrap_or_default(),
+            "REVU_LOG isn't a level (off, error, warn, info, debug, trace) or a filter \
+             such as debug,h2=debug: logging at info"
+        );
+    }
     Ok(path)
 }
 
-/// The filter for `REVU_LOG`'s value (`info` without one): see
-/// [`directives`]. A value that isn't a filter falls back to `info`.
-fn filter(value: Option<&str>) -> EnvFilter {
-    EnvFilter::try_new(directives(value)).unwrap_or_else(|_| EnvFilter::new(directives(None)))
+/// The filter for `REVU_LOG`'s value (`info` without one), and whether the
+/// value was understood: see [`directives`]. A mistake falls back to
+/// `info`: a value that isn't a filter, or a single word that isn't a level
+/// (`debgu`), which would otherwise be read as the name of code to log,
+/// matching none, and leave the log empty.
+fn filter(value: Option<&str>) -> (EnvFilter, bool) {
+    let default = || EnvFilter::new(directives(None));
+    let directives = directives(value);
+    let lone_word = !directives.contains(['=', ',']);
+    if lone_word {
+        return (default(), false);
+    }
+    match EnvFilter::try_new(directives) {
+        Ok(filter) => (filter, true),
+        Err(_) => (default(), false),
+    }
 }
 
 /// A bare level, such as `debug`, is for revu's own code: libraries (the
@@ -124,6 +146,41 @@ mod tests {
         assert_eq!(directives(Some("revu_github=trace")), "revu_github=trace");
     }
 
+    /// Whether `filter` understood `value`, and the filter it chose.
+    fn read(value: Option<&str>) -> (String, bool) {
+        let (filter, understood) = filter(value);
+        (filter.to_string(), understood)
+    }
+
+    #[test]
+    fn a_level_or_a_filter_is_understood() {
+        for value in [
+            None,
+            Some(""),
+            Some("debug"),
+            Some(" TRACE "),
+            Some("off"),
+            Some("debug,h2=debug"),
+            Some("revu_github=trace"),
+        ] {
+            assert!(read(value).1, "{value:?}");
+        }
+    }
+
+    /// A misspelled level would be read as the name of code to log, which
+    /// matches none: the log would stay empty, warnings included.
+    #[test]
+    fn a_mistake_falls_back_to_info_and_says_so() {
+        let info = read(None).0;
+        for value in ["debgu", "verbose", "1", "revu_github[", "debug,=,["] {
+            assert_eq!(read(Some(value)), (info.clone(), false), "{value}");
+        }
+        assert!(
+            kept(Some("debgu")).contains("revu warn"),
+            "warnings still logged"
+        );
+    }
+
     /// The lines `filter` lets through, of a debug and a warning line from
     /// one of revu's crates and from a library.
     fn kept(value: Option<&str>) -> String {
@@ -134,7 +191,7 @@ mod tests {
             move || Sink(out.clone())
         };
         let subscriber = tracing_subscriber::fmt()
-            .with_env_filter(filter(value))
+            .with_env_filter(filter(value).0)
             .with_writer(writer)
             .with_ansi(false)
             .without_time()
