@@ -1,8 +1,9 @@
 version: 2
 updates:
   - package-ecosystem: cargo
-    # The fuzz targets keep their own lockfile (fuzz/Cargo.lock).
-    directories: ["/", "/fuzz"]
+    # Only the root: fuzz/Cargo.lock is refreshed from it by hand (see
+    # fuzz/README.md), so it never gets a version the root hasn't vetted.
+    directory: /
     schedule:
       interval: weekly
     # Wait a week after a release: most compromised or broken versions are

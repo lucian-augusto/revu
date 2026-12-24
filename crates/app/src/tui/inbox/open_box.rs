@@ -75,7 +75,8 @@ pub(crate) fn on_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
     Vec::new()
 }
 
-fn parse(text: &str) -> Result<(PullRequestRef, WebUrl), String> {
+/// What was typed or pasted: `owner/repo#123`, or the pull request's link.
+pub(crate) fn parse(text: &str) -> Result<(PullRequestRef, WebUrl), String> {
     let text = text.trim();
     if text.is_empty() {
         return Err("Type owner/repo#123, or paste the pull request's link.".to_owned());
@@ -243,5 +244,21 @@ mod tests {
         // The box shows the text with its hidden characters as tokens; the
         // error quotes it escaped.
         hostile::assert_safe(terminal.backend().buffer(), &["«typed»", "⟨U+001B⟩"]);
+    }
+
+    /// The fuzz target starts from these: a seed that doesn't parse only
+    /// teaches it the parser's first error.
+    #[test]
+    fn every_fuzz_seed_parses() {
+        let seeds =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/open_box");
+        let mut count = 0;
+        for entry in std::fs::read_dir(&seeds).expect("fuzz/seeds/open_box exists") {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            count += 1;
+        }
+        assert!(count > 0, "no seeds in {}", seeds.display());
     }
 }

@@ -18,6 +18,8 @@ mod effects;
 #[cfg(test)]
 pub(crate) mod fixtures;
 mod inbox;
+#[cfg(feature = "fuzzing")]
+pub(crate) use inbox::parse_open_box;
 mod msg;
 mod pull_request;
 mod search;

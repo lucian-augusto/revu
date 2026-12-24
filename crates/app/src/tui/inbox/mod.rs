@@ -2,6 +2,8 @@
 //! box, and the search that narrows every tab.
 
 mod open_box;
+#[cfg(feature = "fuzzing")]
+pub(crate) use open_box::parse as parse_open_box;
 mod sort_menu;
 mod update;
 mod view;

@@ -13,3 +13,20 @@ mod context;
 pub mod logging;
 mod target;
 pub mod tui;
+
+/// The parsers of text from outside revu, for the fuzz targets in `fuzz/`:
+/// private otherwise, so only built with the `fuzzing` feature.
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing {
+    use revu_kernel::{PullRequestRef, WebUrl};
+
+    /// The config file's text.
+    pub fn parse_config(text: &str) -> anyhow::Result<crate::config::Config> {
+        crate::config::parse(text)
+    }
+
+    /// What's typed or pasted in the PR list's "open a pull request" box.
+    pub fn parse_open_box(text: &str) -> Result<(PullRequestRef, WebUrl), String> {
+        crate::tui::parse_open_box(text)
+    }
+}

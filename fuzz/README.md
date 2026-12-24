@@ -9,11 +9,21 @@ the time limit, and the value keeps the promises noted in the target.
 | `patch` | a file's diff (`Patch::parse`, `FileDiff::from_patch`) | the pull request's author |
 | `pull_request_ref` | `owner/name#number` | whoever types it, or a link |
 | `web_url` | a link before it reaches the browser (`WebUrl::parse`) | GitHub data, from other people |
+| `config` | the config file | the user |
+| `open_box` | what's typed or pasted in the PR list's "open a pull request" box | whoever wrote the link |
 
 This is its own Cargo workspace, so the app's builds, MSRV and checks never
-see it. It has its own lockfile: when `revu-kernel` or `revu-pull-requests`
-gains a dependency, run `cargo update -w --manifest-path fuzz/Cargo.toml`
-and commit `fuzz/Cargo.lock` (CI's `fuzz-check` fails until then).
+see it. It has its own lockfile, copied from the root's, so it brings in
+nothing `cargo-deny` and Dependabot's cooldown haven't seen. Dependabot updates
+only the root; `fuzz/Cargo.lock` may lag behind it, but never get ahead:
+`fuzz/check-lockfile.sh` (run by CI's `fuzz-check`) fails on any version newer
+than the root's. Refresh it from the root when the app gains a dependency
+(`--locked` fails until then) or to catch up with updates:
+
+```sh
+cp Cargo.lock fuzz/Cargo.lock
+cargo metadata --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
+```
 
 ## Running
 

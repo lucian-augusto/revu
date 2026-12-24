@@ -1,0 +1,10 @@
+[favourites]
+repos = ["acme/api", "acme/web"]
+orgs = ["acme-platform"]
+
+[pr_list]
+sort = "age"
+order = "ascending"
+
+[assistant]
+max_cost_per_turn = 2.5

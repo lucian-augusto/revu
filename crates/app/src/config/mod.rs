@@ -88,7 +88,7 @@ pub(super) fn read_text(path: &Path) -> anyhow::Result<Option<String>> {
 }
 
 /// Parse the text of a config file.
-pub(super) fn parse(text: &str) -> anyhow::Result<Config> {
+pub(crate) fn parse(text: &str) -> anyhow::Result<Config> {
     let file: File = toml::from_str(text)?;
     Ok(Config {
         favourites: favourites::read(&file.favourites)?,
@@ -169,5 +169,20 @@ mod tests {
     fn mistakes_say_where() {
         let wrong_type = error("[favourites]\n\nrepos = \"acme/api\"");
         assert!(wrong_type.contains("line 3"), "{wrong_type}");
+    }
+    /// The fuzz target starts from these: a seed that doesn't parse only
+    /// teaches it the parser's first error.
+    #[test]
+    fn every_fuzz_seed_parses() {
+        let seeds =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/config");
+        let mut count = 0;
+        for entry in std::fs::read_dir(&seeds).expect("fuzz/seeds/config exists") {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            parse(&text).unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
+            count += 1;
+        }
+        assert!(count > 0, "no seeds in {}", seeds.display());
     }
 }
