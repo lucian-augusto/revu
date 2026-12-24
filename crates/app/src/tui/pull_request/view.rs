@@ -199,7 +199,7 @@ pub const FILES_HELP: &[(&str, &str)] = &[
     ("c", "write or edit a draft on this line"),
     ("d", "delete your draft on this line"),
     ("D", "delete all your drafts here"),
-    ("R", "reply to a thread on this line"),
+    ("R", "reply here, else to one at the top"),
     ("h", "show or hide others' comments"),
     ("Tab, 1 2 3", "switch tabs"),
     ("C", "comment (or reopen the kept one)"),

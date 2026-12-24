@@ -391,11 +391,7 @@ impl DiffLayout {
 
         // Threads under the line they are on; the rest at the top.
         let mut placed: HashMap<(DiffSide, u32), Vec<&ReviewThread>> = HashMap::new();
-        let lines: HashSet<(DiffSide, u32)> = patch
-            .into_iter()
-            .flat_map(|p| p.hunks.iter().flat_map(|h| &h.lines))
-            .flat_map(sides)
-            .collect();
+        let lines = diff_lines(file);
         // Your drafts under their line too, shown even when others'
         // comments are hidden; on an older commit, listed first.
         let mut drafts_placed: HashMap<(DiffSide, u32), Vec<&DraftComment>> = HashMap::new();
@@ -446,7 +442,7 @@ impl DiffLayout {
         if show_comments && !elsewhere.is_empty() {
             layout.rows.push(DiffRow::Text(
                 Line::from(format!(
-                    " {} not on a line of this diff (outdated, or about the whole file):",
+                    " {} not on a line (outdated, or on the whole file); R replies:",
                     count(elsewhere.len(), "thread", "threads")
                 ))
                 .fg(ACCENT),
@@ -587,6 +583,20 @@ impl DiffLayout {
             }
             DiffRow::Text(line) => line.clone(),
         }
+    }
+}
+
+/// Every line the file's diff shows, by side: the threads and drafts on
+/// one are drawn under it, the rest listed at the top. Empty without a diff.
+pub(in crate::tui::pull_request) fn diff_lines(file: &ChangedFile) -> HashSet<(DiffSide, u32)> {
+    match &file.diff {
+        FileDiff::Parsed(patch) => patch
+            .hunks
+            .iter()
+            .flat_map(|h| &h.lines)
+            .flat_map(sides)
+            .collect(),
+        _ => HashSet::new(),
     }
 }
 
@@ -991,7 +1001,8 @@ mod tests {
         let app = app_with(fixtures::with_comments(42));
         let rows = rows(&app);
         assert!(
-            rows[3].contains("1 thread not on a line of this diff"),
+            rows[3].contains("1 thread not on a line (outdated, or on the whole file)")
+                && rows[3].contains("R replies"),
             "{rows:#?}"
         );
         assert!(row_after(&rows, "not on a line").contains("cy (member)"));
