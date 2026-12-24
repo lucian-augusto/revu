@@ -17,6 +17,7 @@ libfuzzer-sys = "0.4"
 url = "2"
 revu-kernel = { path = "../crates/shared/kernel" }
 revu-pull-requests = { path = "../crates/pull-requests" }
+revu = { path = "../crates/app", features = ["fuzzing"] }
 
 [workspace]
 members = ["."]
@@ -38,6 +39,20 @@ bench = false
 [[bin]]
 name = "web_url"
 path = "fuzz_targets/web_url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "open_box"
+path = "fuzz_targets/open_box.rs"
 test = false
 doc = false
 bench = false

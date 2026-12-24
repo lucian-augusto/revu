@@ -12,6 +12,10 @@ default-run = "revu"
 name = "revu"
 path = "src/main.rs"
 
+[features]
+# Exposes the parsers of outside text to the fuzz targets (fuzz/).
+fuzzing = []
+
 [dependencies]
 revu-editor.workspace = true
 revu-github.workspace = true

@@ -1,0 +1,7 @@
+[favourites]
+repos = ["acme/api", "acme/web"]
+orgs = ["acme-platform"]
+
+[pr_list]
+sort = "age"
+order = "ascending"

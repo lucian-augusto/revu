@@ -9,6 +9,8 @@ the time limit, and the value keeps the promises noted in the target.
 | `patch` | a file's diff (`Patch::parse`, `FileDiff::from_patch`) | the pull request's author |
 | `pull_request_ref` | `owner/name#number` | whoever types it, or a link |
 | `web_url` | a link before it reaches the browser (`WebUrl::parse`) | GitHub data, from other people |
+| `config` | the config file | the user |
+| `open_box` | what's typed or pasted in the PR list's "open a pull request" box | whoever wrote the link |
 
 This is its own Cargo workspace, so the app's builds, MSRV and checks never
 see it. It has its own lockfile: when `revu-kernel` or `revu-pull-requests`
