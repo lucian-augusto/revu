@@ -17,6 +17,68 @@ pub struct ReviewContext {
     pub head: CommitSha,
     pub description: String,
     pub files: Vec<ContextFile>,
+    /// What people said about it.
+    pub discussion: Discussion,
+    /// Lists revu doesn't have all of: GitHub cut them, or some items
+    /// couldn't be read. The agent is told, so it doesn't take a partial
+    /// list for the whole.
+    pub missing: Vec<Missing>,
+}
+
+/// Reviews, the conversation and the inline threads, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Discussion {
+    pub reviews: Vec<Remark>,
+    pub comments: Vec<Remark>,
+    pub threads: Vec<Thread>,
+}
+
+impl Discussion {
+    pub fn is_empty(&self) -> bool {
+        self.reviews.is_empty() && self.comments.is_empty() && self.threads.is_empty()
+    }
+}
+
+/// One review or comment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Remark {
+    pub author: String,
+    /// The author's relation to the repository, in words: "member",
+    /// "first-time contributor"…; GitHub counts approvals only from those
+    /// who may write to it.
+    pub role: String,
+    /// A review's verdict, in words: "approved", "requested changes",
+    /// "commented", "dismissed"; `None` for a comment.
+    pub verdict: Option<String>,
+    /// When, in words, such as "2026-12-24 10:00 UTC".
+    pub when: String,
+    pub body: String,
+}
+
+/// An inline thread: its comments, first one first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Thread {
+    pub path: String,
+    /// The line it is on; `None` when it is on none: outdated, or about the
+    /// whole file.
+    pub line: Option<ThreadLine>,
+    pub comments: Vec<Remark>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThreadLine {
+    pub line: u32,
+    /// On the old version of the file (a removed line), not the new one.
+    pub old: bool,
+}
+
+/// A list revu doesn't have all of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missing {
+    Files,
+    Reviews,
+    Conversation,
+    InlineComments,
 }
 
 /// One changed file.
@@ -29,7 +91,8 @@ pub struct ContextFile {
     pub status: String,
     pub additions: u64,
     pub deletions: u64,
-    /// The unified diff, without the `diff --git` header; `None` when
-    /// GitHub gave none (a binary file, or one too large).
+    /// The unified diff, without the `diff --git` header; `None` when there
+    /// is none to read: GitHub gave none (a binary file, or one too large),
+    /// or revu didn't load or couldn't read it.
     pub patch: Option<String>,
 }

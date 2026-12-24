@@ -1,4 +1,5 @@
 use crossterm::event::KeyEvent;
+use revu_ai_assistant::domain::{AgentEvent, Ask, ReviewContext, SessionId};
 use revu_kernel::{LineAnchor, PullRequestRef, WebUrl};
 use revu_pull_requests::domain::{
     InboxFilter, InboxPage, InboxSort, PullRequest, RequiredCiReport,
@@ -48,6 +49,18 @@ pub enum Msg {
     CatchUpList {
         round: u64,
     },
+    /// An event of the assistant's `turn` on a pull request, in order. A
+    /// turn that can't start says so as a `Failed` event.
+    Assistant {
+        id: PullRequestRef,
+        turn: u64,
+        event: AgentEvent,
+    },
+    /// The turn's events stopped: after its last event, or without one.
+    AssistantEnded {
+        id: PullRequestRef,
+        turn: u64,
+    },
 }
 
 /// Something `update` wants done. Performed by the effect runner.
@@ -84,6 +97,21 @@ pub enum Effect {
         /// After a look found nothing: look again before posting.
         recheck: Option<Seen>,
     },
+    /// Start a turn of the assistant on a pull request, numbered `turn`
+    /// for its events.
+    Ask {
+        id: PullRequestRef,
+        turn: u64,
+        context: Box<ReviewContext>,
+        ask: Ask,
+        resume: Option<SessionId>,
+    },
+    /// Stop the pull request's running turn: `claude` is killed.
+    StopAsk {
+        id: PullRequestRef,
+    },
+    /// The reviewer is done with a conversation: what was kept of it goes.
+    CloseConversation(SessionId),
     /// Send a review, once.
     SubmitReview {
         review: ReviewSubmission,

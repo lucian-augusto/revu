@@ -5,7 +5,7 @@ mod prompt;
 mod session;
 
 pub use ask::{Ask, MAX_QUESTION_CHARS, Question, QuestionError};
-pub use context::{ContextFile, ReviewContext};
+pub use context::{ContextFile, Discussion, Missing, Remark, ReviewContext, Thread, ThreadLine};
 pub use error::AssistError;
 pub use prompt::{
     AgentTurn, MAX_INLINE_DIFF_BYTES, Nonce, NonceError, Prompt, PromptError, PromptPolicy,

@@ -39,6 +39,12 @@ CONFIG:
         sort = \"review\"     # pull-request, title, author, changes, ci, review, age
         order = \"descending\" # optional: ascending if left out
 
+    The AI assistant's spending cap per turn, in dollars ($1.00 unless
+    set; from 0.01 to 20; it can't be turned off):
+
+        [assistant]
+        max_cost_per_turn = 2.50
+
     A mistake in the file stops revu and says where.
 
 LOGS:
@@ -47,6 +53,8 @@ LOGS:
     lines; libraries log warnings only. At debug, it also records how long
     each GitHub request, each load and any slow screen draw takes.
     A full filter is used as written: REVU_LOG=debug,h2=debug.
+    A value revu doesn't understand (REVU_LOG=debgu, or debgu,h2=debug)
+    logs at info, and says so in the log as that run starts.
 ";
 
 #[tokio::main]

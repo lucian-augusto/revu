@@ -6,6 +6,8 @@
 //! checked against the lines that follow, line numbers are checked, and the
 //! number of lines is capped.
 
+use std::fmt;
+
 use revu_kernel::{DiffSide, LineAnchor};
 
 /// Most lines one patch may have, headers included; GitHub's web diff stops
@@ -247,6 +249,37 @@ fn parse_range(range: &str) -> Option<(u32, u32)> {
     (start > 0 || count == 0).then_some((start, count))
 }
 
+/// The patch as unified-diff text again, as GitHub sent it (line endings
+/// aside): what [`Patch::parse`] reads back to the same patch. For the AI
+/// assistant, which reads diffs as text.
+impl fmt::Display for Patch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for hunk in &self.hunks {
+            write!(
+                f,
+                "@@ -{},{} +{},{} @@",
+                hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines
+            )?;
+            if !hunk.section.is_empty() {
+                write!(f, " {}", hunk.section)?;
+            }
+            writeln!(f)?;
+            for line in &hunk.lines {
+                let prefix = match line.kind {
+                    LineKind::Context { .. } => ' ',
+                    LineKind::Added { .. } => '+',
+                    LineKind::Removed { .. } => '-',
+                };
+                writeln!(f, "{prefix}{}", line.text)?;
+                if line.no_newline_at_end {
+                    writeln!(f, "\\ No newline at end of file")?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,5 +511,20 @@ mod tests {
                 let _ = Patch::parse(&mutated);
             }
         }
+    }
+
+    #[test]
+    fn a_patch_written_out_reads_back_the_same() {
+        let text = "@@ -1,3 +1,4 @@ impl Limiter {\n context\n-old\n+new\n+added\n tail\n\
+                    @@ -0,0 +10,1 @@\n+only\n\\ No newline at end of file\n\
+                    @@ -20 +21 @@\n-a\n+b\n";
+        let patch = Patch::parse(text).unwrap();
+        let written = patch.to_string();
+        assert_eq!(Patch::parse(&written).unwrap(), patch);
+        assert!(written.starts_with("@@ -1,3 +1,4 @@ impl Limiter {\n context\n-old\n"));
+        assert!(written.contains("+only\n\\ No newline at end of file\n"));
+        // A count left out is written out.
+        assert!(written.contains("@@ -20,1 +21,1 @@\n-a\n+b\n"));
+        assert_eq!(Patch::default().to_string(), "");
     }
 }

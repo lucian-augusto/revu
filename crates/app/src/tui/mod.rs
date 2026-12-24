@@ -12,10 +12,11 @@
 //! tests drive it with keys.
 
 mod app;
+mod assistant;
 mod compose;
 mod effects;
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;
 mod inbox;
 #[cfg(feature = "fuzzing")]
 pub(crate) use inbox::parse_open_box;
@@ -150,6 +151,8 @@ async fn event_loop(
     let mut session = Session::start(services, pull_request, sort);
     let mut events = EventStream::new();
     let mut ticker = tokio::time::interval(TICK);
+    let stop = stop_signal();
+    tokio::pin!(stop);
     while !session.has_quit() {
         let started = Instant::now();
         terminal.draw(|frame| session.draw(frame))?;
@@ -162,12 +165,56 @@ async fn event_loop(
             },
             Some(msg) = session.rx.recv() => Some(msg),
             _ = ticker.tick() => Some(Msg::Tick),
+            () = &mut stop => {
+                // Nobody is there to ask: quit as Ctrl+C twice would.
+                tracing::info!("asked to stop: quitting");
+                break;
+            }
         };
         if let Some(msg) = msg {
             session.handle(msg);
         }
     }
     Ok(())
+}
+
+/// Done when the terminal is closed (SIGHUP) or revu is asked to stop
+/// (SIGTERM; closing the console window on Windows). Quitting then goes the
+/// usual way, so what revu keeps on disk while it runs, such as the
+/// assistant's conversations, is removed; a signal's default would end revu
+/// on the spot. Never done if the signals can't be watched.
+async fn stop_signal() {
+    #[cfg(unix)]
+    let watched = {
+        use tokio::signal::unix::{SignalKind, signal};
+        match (
+            signal(SignalKind::hangup()),
+            signal(SignalKind::terminate()),
+        ) {
+            (Ok(mut hangup), Ok(mut terminate)) => {
+                tokio::select! {
+                    _ = hangup.recv() => {}
+                    _ = terminate.recv() => {}
+                }
+                Ok(())
+            }
+            (Err(error), _) | (_, Err(error)) => Err(error),
+        }
+    };
+    #[cfg(windows)]
+    let watched = match tokio::signal::windows::ctrl_close() {
+        Ok(mut close) => {
+            close.recv().await;
+            Ok(())
+        }
+        Err(error) => Err(error),
+    };
+    #[cfg(not(any(unix, windows)))]
+    let watched: std::io::Result<()> = Err(std::io::ErrorKind::Unsupported.into());
+    if let Err(error) = watched {
+        tracing::warn!(%error, "can't watch for the terminal closing");
+        std::future::pending::<()>().await;
+    }
 }
 
 fn log_slow_draw(app: &App, started: Instant) {
@@ -178,5 +225,33 @@ fn log_slow_draw(app: &App, started: Instant) {
             app::Screen::PullRequest(screen) => format!("pull request, {:?} tab", screen.tab),
         };
         tracing::debug!(ms = took.as_millis(), screen, "drawing took");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::signal::unix::{SignalKind, signal};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_closed_terminal_ends_the_loop_the_usual_way() {
+        // Listening here first: a signal that comes too early can't end
+        // the test run.
+        let _guard = signal(SignalKind::hangup()).unwrap();
+        let stop = tokio::spawn(stop_signal());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!stop.is_finished());
+        let sent = std::process::Command::new("kill")
+            .args(["-HUP", &std::process::id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        tokio::time::timeout(Duration::from_secs(5), stop)
+            .await
+            .expect("the closed terminal was noticed")
+            .unwrap();
     }
 }
