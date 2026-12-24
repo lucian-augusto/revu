@@ -3,6 +3,7 @@
 //! - [`app`]: the state every screen shares, and which one is shown;
 //! - [`inbox`] and [`pull_request`]: each screen's state, keys and drawing;
 //!   [`compose`]: the window for writing a comment;
+//! - [`title`]: the terminal's title while revu runs;
 //! - [`update`]: `(state, Msg) -> Vec<Effect>`, pure and unit-tested; it handles
 //!   the keys every screen shares and hands the rest to the screen shown;
 //! - [`effects`]: performs effects (I/O) and reports back with a [`Msg`];
@@ -17,6 +18,7 @@ mod inbox;
 mod msg;
 mod pull_request;
 mod search;
+mod title;
 mod update;
 mod view;
 
@@ -53,12 +55,16 @@ pub async fn run(
     sort: InboxSort,
 ) -> anyhow::Result<()> {
     let mut terminal = ratatui::init();
+    if let Err(error) = title::set() {
+        tracing::warn!(%error, "could not set the terminal's title");
+    }
     // A paste arrives as one event of text, so a pasted line break can't
     // act as Enter, nor pasted letters as keys. Turned off again on the way
     // out, even after a panic.
     let restore_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = execute!(stdout(), DisableBracketedPaste);
+        let _ = title::restore();
         restore_hook(info);
     }));
     // Without it a paste arrives as keys: text in the compose window, keys
@@ -68,6 +74,7 @@ pub async fn run(
     }
     let result = event_loop(&mut terminal, services, pull_request, sort).await;
     let _ = execute!(stdout(), DisableBracketedPaste);
+    let _ = title::restore();
     ratatui::restore();
     result
 }

@@ -380,6 +380,7 @@ crates/app/src/tui/
 ├── view/           what every screen draws with: status bar, help popup, spinner,
 │                   `format` (untrusted text) and `hostile` (its test helper)
 ├── search.rs       the search box (`/`) and finding its text, for every screen
+├── title.rs        the terminal's title while revu runs
 ├── inbox/          the PR list (main page): mod.rs (state) · update.rs · view.rs · sort_menu.rs
 └── pull_request/   an opened PR: mod.rs (state) · update.rs · view.rs (header, tabs)
     ├── summary.rs · summary_search.rs   the Summary tab, and finding text in it
