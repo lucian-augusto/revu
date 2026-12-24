@@ -116,6 +116,8 @@ mod tests {
             head: CommitSha::new("b".repeat(40)).unwrap(),
             description: String::new(),
             files: vec![],
+            discussion: Default::default(),
+            missing: vec![],
         }
     }
 
