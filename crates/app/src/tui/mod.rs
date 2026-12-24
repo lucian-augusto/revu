@@ -1,12 +1,15 @@
 //! The terminal UI, built on the Elm architecture:
 //!
-//! - [`app`]: the state every screen shares, and which one is shown;
-//! - [`inbox`] and [`pull_request`]: each screen's state, keys and drawing;
-//!   [`compose`]: the window for writing a comment;
-//! - [`update`]: `(state, Msg) -> Vec<Effect>`, pure and unit-tested; it handles
+//! - `app`: the state every screen shares, and which one is shown;
+//! - `inbox` and `pull_request`: each screen's state, keys and drawing;
+//!   `compose`: the window for writing a comment;
+//! - `update`: `(state, Msg) -> Vec<Effect>`, pure and unit-tested; it handles
 //!   the keys every screen shares and hands the rest to the screen shown;
-//! - [`effects`]: performs effects (I/O) and reports back with a [`Msg`];
-//! - [`view`]: draws the screen shown, the status bar and the help popup.
+//! - `effects`: performs effects (I/O) and reports back with a `Msg`;
+//! - `view`: draws the screen shown, the status bar and the help popup.
+//!
+//! [`Session`] ties them together: [`run`] drives it from the terminal, and
+//! tests drive it with keys.
 
 mod app;
 mod compose;
@@ -24,14 +27,14 @@ use std::io::stdout;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{
-    DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyEventKind,
+    DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyEvent, KeyEventKind,
 };
 use crossterm::execute;
 use futures::StreamExt;
-use ratatui::DefaultTerminal;
+use ratatui::{DefaultTerminal, Frame};
 use revu_kernel::{PullRequestRef, WebUrl};
 use revu_pull_requests::domain::InboxSort;
-use tokio::sync::mpsc;
+use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 use crate::bootstrap::Services;
 use app::App;
@@ -72,37 +75,94 @@ pub async fn run(
     result
 }
 
+/// The app running: its state, the effects it asked for, and their answers
+/// coming back. Started as `revu` starts; fed keys, pastes and answers.
+#[derive(Debug)]
+pub struct Session {
+    app: App,
+    runner: EffectRunner,
+    rx: UnboundedReceiver<Msg>,
+}
+
+impl Session {
+    /// Start on `pull_request` if given, with the list loading behind it,
+    /// else on the list. Its first loads are already on their way.
+    pub fn start(
+        services: Services,
+        pull_request: Option<(PullRequestRef, WebUrl)>,
+        sort: InboxSort,
+    ) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut app = App::with_filters(services.inbox.filters()).with_sort(sort);
+        let runner = EffectRunner::new(services, tx);
+        if let Some((id, url)) = pull_request {
+            runner.run_all(app.open(id, url));
+        }
+        runner.run_all(app.start());
+        Self { app, runner, rx }
+    }
+
+    /// A key pressed.
+    pub fn key(&mut self, key: KeyEvent) {
+        self.handle(Msg::Key(key));
+    }
+
+    /// Text pasted into the terminal.
+    pub fn paste(&mut self, text: String) {
+        self.handle(Msg::Paste(text));
+    }
+
+    /// Wait for the next answer to an effect and take it in. `false` once
+    /// no effect can answer any more.
+    pub async fn answer(&mut self) -> bool {
+        match self.rx.recv().await {
+            Some(msg) => {
+                self.handle(msg);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Draw the screen shown.
+    pub fn draw(&self, frame: &mut Frame) {
+        view::draw(frame, &self.app);
+    }
+
+    /// Whether the user has quit.
+    pub fn has_quit(&self) -> bool {
+        self.app.should_quit
+    }
+
+    fn handle(&mut self, msg: Msg) {
+        self.runner.run_all(update::update(&mut self.app, msg));
+    }
+}
+
 async fn event_loop(
     terminal: &mut DefaultTerminal,
     services: Services,
     pull_request: Option<(PullRequestRef, WebUrl)>,
     sort: InboxSort,
 ) -> anyhow::Result<()> {
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let mut app = App::with_filters(services.inbox.filters()).with_sort(sort);
-    let runner = EffectRunner::new(services, tx);
-    if let Some((id, url)) = pull_request {
-        runner.run_all(app.open(id, url));
-    }
-    runner.run_all(app.start());
-
+    let mut session = Session::start(services, pull_request, sort);
     let mut events = EventStream::new();
     let mut ticker = tokio::time::interval(TICK);
-    while !app.should_quit {
+    while !session.has_quit() {
         let started = Instant::now();
-        terminal.draw(|frame| view::draw(frame, &app))?;
-        log_slow_draw(&app, started);
+        terminal.draw(|frame| session.draw(frame))?;
+        log_slow_draw(&session.app, started);
         let msg = tokio::select! {
             Some(event) = events.next() => match event? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => Some(Msg::Key(key)),
                 Event::Paste(text) => Some(Msg::Paste(text)),
                 _ => None, // resize and others: just redraw
             },
-            Some(msg) = rx.recv() => Some(msg),
+            Some(msg) = session.rx.recv() => Some(msg),
             _ = ticker.tick() => Some(Msg::Tick),
         };
         if let Some(msg) = msg {
-            runner.run_all(update::update(&mut app, msg));
+            session.handle(msg);
         }
     }
     Ok(())
