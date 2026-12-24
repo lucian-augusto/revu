@@ -586,8 +586,6 @@ impl DiffLayout {
     }
 }
 
-/// Where comments on a line can sit: removed lines on the old side, added
-/// on the new, unchanged lines on either.
 /// Every line the file's diff shows, by side: the threads and drafts on
 /// one are drawn under it, the rest listed at the top. Empty without a diff.
 pub(in crate::tui::pull_request) fn diff_lines(file: &ChangedFile) -> HashSet<(DiffSide, u32)> {
@@ -602,6 +600,8 @@ pub(in crate::tui::pull_request) fn diff_lines(file: &ChangedFile) -> HashSet<(D
     }
 }
 
+/// Where comments on a line can sit: removed lines on the old side, added
+/// on the new, unchanged lines on either.
 fn sides(line: &DiffLine) -> Vec<(DiffSide, u32)> {
     match line.kind {
         LineKind::Context { old, new } => vec![(DiffSide::Right, new), (DiffSide::Left, old)],
