@@ -76,14 +76,19 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # GithubClient::for_test_server (plain http, for tests) must never be
       # in what builds the revu binary: test-server is a dev-only feature.
+      # Checked for revu alone, and for the whole workspace: a normal build
+      # of every crate shares one revu-github, so a crate that took the
+      # feature as a normal dependency would put it in the binary too.
       - name: test-server stays out of the binary
         run: |
-          tree=$(cargo tree --locked -p revu -e normal,build,features --target all -i revu-github)
-          if grep -q test-server <<<"$tree"; then
-            printf '%s\n' "$tree"
-            echo "revu-github's test-server feature reaches the revu binary"
-            exit 1
-          fi
+          for scope in "-p revu" "--workspace"; do
+            tree=$(cargo tree --locked $scope -e normal,build,features --target all -i revu-github)
+            if grep -q test-server <<<"$tree"; then
+              printf '%s\n' "$tree"
+              echo "revu-github's test-server feature reaches a normal build ($scope)"
+              exit 1
+            fi
+          done
 
   test:
     needs: changes
