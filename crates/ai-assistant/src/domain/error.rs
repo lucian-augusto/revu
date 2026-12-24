@@ -22,6 +22,10 @@ pub enum AssistError {
         found: String,
         missing: String,
     },
+    /// Only a turn stopped at the spending limit can be continued, in its
+    /// session.
+    #[error("There is nothing to continue: review the pull request or ask a question.")]
+    NothingToContinue,
     /// Anything else on the way to starting it.
     #[error("The assistant couldn't start: {0}")]
     Start(String),

@@ -4,8 +4,10 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
+use tempfile::TempDir;
+
 use super::*;
-use crate::domain::{Prompt, ScratchFile};
+use crate::domain::{Prompt, PromptPolicy, ScratchFile};
 
 struct Fake {
     dir: TempDir,
@@ -36,6 +38,7 @@ impl Fake {
              pwd -P > {log}/cwd\n\
              cat > {log}/stdin\n\
              cat diff/0001.diff > {log}/diff 2>/dev/null\n\
+             find . -type f | sort > {log}/files\n\
              echo $$ > {log}/pid\n\
              {body}\n"
         );
@@ -50,9 +53,14 @@ impl Fake {
     }
 
     fn agent(&self, limits: Limits) -> ClaudeCode {
+        self.agent_at(Path::new("/home/me"), limits)
+    }
+
+    /// The agent, with `home` as the home folder.
+    fn agent_at(&self, home: &Path, limits: Limits) -> ClaudeCode {
         let env = vec![
             ("PATH".into(), std::env::var_os("PATH").unwrap()),
-            ("HOME".into(), "/home/me".into()),
+            ("HOME".into(), home.into()),
             ("GITHUB_TOKEN".into(), "ghp_secret".into()),
         ];
         ClaudeCode::new(self.dir.path().join("claude"), limits).with_env(env)
@@ -89,13 +97,14 @@ fn turn(resume: Option<&str>) -> AgentTurn {
         prompt: Prompt {
             system: "SYSTEM".into(),
             user: "the prompt\nline 2".into(),
+            // A follow-up keeps the folder as it is.
             files: if resume.is_some() {
-                vec![]
+                None
             } else {
-                vec![ScratchFile {
+                Some(vec![ScratchFile {
                     name: "diff/0001.diff".into(),
                     content: "+big diff".into(),
-                }]
+                }])
             },
         },
         resume: resume.map(|id| SessionId::parse(id).unwrap()),
@@ -151,6 +160,11 @@ async fn a_turn_runs_locked_down_in_its_own_folder() {
     // (the shell adds PWD, SHLVL and _ itself).
     let env = fake.log("env");
     assert!(env.contains("HOME=/home/me"));
+    assert!(
+        env.lines()
+            .any(|line| line == "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"),
+        "{env}"
+    );
     assert!(!env.contains("ghp_secret"), "{env}");
     for name in env
         .lines()
@@ -304,11 +318,157 @@ async fn the_spending_limit_is_passed_and_explained() {
         ..Limits::default()
     };
     let events = collect(fake.agent(limits).run(turn(None)).unwrap()).await;
-    assert_eq!(
-        failure(&events),
-        "It stopped at the spending limit ($0.25)."
-    );
+    // Not a failure: the reviewer may let it continue.
+    assert_eq!(events.last(), Some(&AgentEvent::Capped { cap_usd: 0.25 }));
     assert!(fake.log("args").contains("--max-budget-usd\n0.25\n"));
+}
+
+#[tokio::test]
+async fn a_capped_turn_continues_in_its_session() {
+    let over = r#"{"type":"result","subtype":"error_max_budget_usd","is_error":true}"#;
+    let fake = Fake::new(&prints(&[INIT, over]));
+    let agent = fake.agent(Limits::default());
+    collect(agent.run(turn(None)).unwrap()).await;
+    let first = fake.log("cwd");
+    let mut more = turn(Some("s-1"));
+    more.prompt = PromptPolicy::continue_turn();
+    collect(agent.run(more).unwrap()).await;
+    assert_eq!(fake.log("cwd"), first);
+    assert!(fake.log("args").contains("--resume\ns-1\n"));
+    assert_eq!(
+        fake.log("files"),
+        "./diff/0001.diff\n",
+        "the folder as it was"
+    );
+}
+
+/// A fake that saves each conversation where Claude Code does and logs its
+/// folder as `cwd-N` for its Nth run. A new session's id is `s-N`; a resumed
+/// one keeps its id, as `claude` does, unless `new_id_on_resume`.
+fn saving_fake(new_id_on_resume: bool) -> Fake {
+    let log = "\"$(dirname \"$0\")\"";
+    let resumed = if new_id_on_resume {
+        ""
+    } else {
+        "prev=; for a in \"$@\"; do [ \"$prev\" = --resume ] && id=$a; prev=$a; done\n"
+    };
+    Fake::new(&format!(
+        "n=$(($(cat {log}/n 2>/dev/null || echo 0) + 1)); echo $n > {log}/n; id=s-$n\n\
+         {resumed}\
+         pwd -P > {log}/cwd-$n\n\
+         saved=\"$HOME/.claude/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')\"\n\
+         mkdir -p \"$saved\" && echo 'the pull request' > \"$saved/$id.jsonl\"\n\
+         echo '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"'$id'\",\"tools\":[\"Read\"],\"permissionMode\":\"dontAsk\"}}'\n\
+         echo '{DONE}'"
+    ))
+}
+
+/// Claude Code's saved conversation for the folder logged as `cwd-N`.
+fn saved_copy(fake: &Fake, home: &Path, n: u32) -> PathBuf {
+    let cwd = fake.log(&format!("cwd-{n}"));
+    let name: String = cwd
+        .trim_end()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    home.join(".claude/projects").join(name)
+}
+
+#[tokio::test]
+async fn closing_a_session_removes_its_folder_and_claude_codes_copy() {
+    let home = tempfile::tempdir().unwrap();
+    let theirs = home.path().join(".claude/projects/-home-me-dev-api");
+    fs::create_dir_all(&theirs).unwrap();
+    let fake = saving_fake(false);
+    let agent = fake.agent_at(home.path(), Limits::default());
+    for _ in 0..2 {
+        let events = collect(agent.run(turn(None)).unwrap()).await;
+        assert!(
+            matches!(events.last(), Some(AgentEvent::Finished { .. })),
+            "{events:?}"
+        );
+    }
+    let folder = |n| PathBuf::from(fake.log(&format!("cwd-{n}")).trim_end());
+    let (one, two) = (
+        saved_copy(&fake, home.path(), 1),
+        saved_copy(&fake, home.path(), 2),
+    );
+    assert!(one.join("s-1.jsonl").exists() && two.join("s-2.jsonl").exists());
+    assert!(folder(1).exists() && folder(2).exists());
+
+    agent.close(&SessionId::parse("s-1").unwrap());
+    assert!(!one.exists() && !folder(1).exists());
+    assert!(two.exists() && folder(2).exists(), "another session stays");
+    // A session that's gone can't be continued.
+    assert!(matches!(
+        agent.run(turn(Some("s-1"))),
+        Err(AssistError::Start(_))
+    ));
+    agent.close(&SessionId::parse("s-1").unwrap());
+
+    // revu exiting closes the rest; others' conversations stay.
+    drop(agent);
+    assert!(!two.exists() && !folder(2).exists());
+    assert!(theirs.exists());
+}
+
+#[tokio::test]
+async fn a_session_closed_while_its_turn_runs_goes_when_the_turn_ends() {
+    let home = tempfile::tempdir().unwrap();
+    let fake = saving_fake(false);
+    let agent = fake.agent_at(home.path(), Limits::default());
+    collect(agent.run(turn(None)).unwrap()).await;
+    let mut events = agent.run(turn(Some("s-1"))).unwrap();
+    agent.close(&SessionId::parse("s-1").unwrap());
+    // The turn still has its folder.
+    while let Ok(Some(event)) = timeout(Duration::from_secs(10), events.recv()).await {
+        if matches!(event, AgentEvent::Finished { .. }) {
+            break;
+        }
+    }
+    let folder = PathBuf::from(fake.log("cwd-1").trim_end());
+    assert_eq!(fake.log("cwd-2"), fake.log("cwd-1"), "it ran in its folder");
+    assert!(!folder.exists());
+    assert!(!saved_copy(&fake, home.path(), 1).exists());
+}
+
+#[tokio::test]
+async fn a_session_resumed_under_a_new_id_is_closed_by_it() {
+    let home = tempfile::tempdir().unwrap();
+    let fake = saving_fake(true);
+    let agent = fake.agent_at(home.path(), Limits::default());
+    collect(agent.run(turn(None)).unwrap()).await;
+    let events = collect(agent.run(turn(Some("s-1"))).unwrap()).await;
+    assert_eq!(
+        events[0],
+        AgentEvent::Started(SessionId::parse("s-2").unwrap())
+    );
+    let folder = PathBuf::from(fake.log("cwd-1").trim_end());
+    assert_eq!(fake.log("cwd-2"), fake.log("cwd-1"));
+
+    // The old id no longer holds the folder: closing the new one frees it.
+    agent.close(&SessionId::parse("s-2").unwrap());
+    assert!(!folder.exists());
+    assert!(!saved_copy(&fake, home.path(), 1).exists());
+}
+
+#[tokio::test]
+async fn a_new_look_at_the_pull_request_replaces_the_diffs() {
+    let fake = Fake::new(&prints(&[INIT, DONE]));
+    let agent = fake.agent(Limits::default());
+    collect(agent.run(turn(None)).unwrap()).await;
+    let mut again = turn(Some("s-1"));
+    again.prompt.files = Some(vec![ScratchFile {
+        name: "diff/0002.diff".into(),
+        content: "+new".into(),
+    }]);
+    collect(agent.run(again).unwrap()).await;
+    assert_eq!(fake.log("files"), "./diff/0002.diff\n");
+    // Everything in the message: an empty folder.
+    let mut small = turn(Some("s-1"));
+    small.prompt.files = Some(vec![]);
+    collect(agent.run(small).unwrap()).await;
+    assert_eq!(fake.log("files"), "");
 }
 
 #[tokio::test]

@@ -58,11 +58,17 @@ impl AssistReview for AssistantService {
     ) -> Result<mpsc::Receiver<AgentEvent>, AssistError> {
         let prompt = match (ask, &resume) {
             (Ask::Question(question), Some(_)) => PromptPolicy::follow_up(question),
+            (Ask::Continue, Some(_)) => PromptPolicy::continue_turn(),
+            (Ask::Continue, None) => return Err(AssistError::NothingToContinue),
             // A full review always brings the pull request again, as it
             // may have changed.
             _ => PromptPolicy::first_turn(context, ask, &(self.nonces)())?,
         };
         self.agent.run(AgentTurn { prompt, resume })
+    }
+
+    fn close(&self, session: &SessionId) {
+        self.agent.close(session);
     }
 }
 
@@ -78,6 +84,7 @@ mod tests {
     #[derive(Default)]
     struct FakeAgent {
         turns: Mutex<Vec<AgentTurn>>,
+        closed: Mutex<Vec<SessionId>>,
     }
 
     impl ReviewAgent for FakeAgent {
@@ -86,6 +93,10 @@ mod tests {
             let (tx, rx) = mpsc::channel(4);
             tx.try_send(AgentEvent::Text("ok".into())).unwrap();
             Ok(rx)
+        }
+
+        fn close(&self, session: &SessionId) {
+            self.closed.lock().unwrap().push(session.clone());
         }
     }
 
@@ -133,6 +144,33 @@ mod tests {
         assert!(!framed(&turns[1]) && turns[1].resume == Some(session.clone()));
         assert!(framed(&turns[2]) && turns[2].resume.is_none());
         assert!(framed(&turns[3]) && turns[3].resume == Some(session));
+    }
+
+    #[test]
+    fn continuing_needs_a_session_and_brings_nothing_new() {
+        let agent = Arc::new(FakeAgent::default());
+        let assistant = service(agent.clone());
+        assert_eq!(
+            assistant.ask(&context(), &Ask::Continue, None).err(),
+            Some(AssistError::NothingToContinue)
+        );
+        assert!(agent.turns.lock().unwrap().is_empty());
+
+        let session = SessionId::parse("s1").unwrap();
+        assistant
+            .ask(&context(), &Ask::Continue, Some(session.clone()))
+            .unwrap();
+        let turns = agent.turns.lock().unwrap();
+        assert_eq!(turns[0].prompt, PromptPolicy::continue_turn());
+        assert_eq!(turns[0].resume, Some(session));
+    }
+
+    #[test]
+    fn closing_a_session_reaches_the_agent() {
+        let agent = Arc::new(FakeAgent::default());
+        let session = SessionId::parse("s1").unwrap();
+        service(agent.clone()).close(&session);
+        assert_eq!(*agent.closed.lock().unwrap(), [session]);
     }
 
     #[test]
