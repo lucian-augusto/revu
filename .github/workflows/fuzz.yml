@@ -35,8 +35,9 @@ permissions:
 # Dependabot keeps the pins and their version comments up to date. The pin
 # covers ClusterFuzzLite's action files only: they run Google's
 # clusterfuzzlite-build-fuzzers and -run-fuzzers images by their mutable
-# :v1 tag, which can't be pinned from here. They hold no token and no
-# secrets. The image our fuzz targets are built in is pinned by
+# :v1 tag, which can't be pinned from here. They get no GitHub API token
+# and no secrets; the runner still gives them its own artifact and cache
+# token for the run, which is how crash files upload. The image our fuzz targets are built in is pinned by
 # digest (.clusterfuzzlite/Dockerfile).
 
 concurrency:
