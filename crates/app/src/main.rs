@@ -47,8 +47,8 @@ LOGS:
     lines; libraries log warnings only. At debug, it also records how long
     each GitHub request, each load and any slow screen draw takes.
     A full filter is used as written: REVU_LOG=debug,h2=debug.
-    A value revu doesn't understand (REVU_LOG=debgu) logs at info, and
-    says so in the log as that run starts.
+    A value revu doesn't understand (REVU_LOG=debgu, or debgu,h2=debug)
+    logs at info, and says so in the log as that run starts.
 ";
 
 #[tokio::main]
