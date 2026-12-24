@@ -142,7 +142,9 @@ pub fn seen(app: &mut App) {
 }
 
 /// A turn ended. Out of sight, it's marked unread and the status bar says
-/// how it ended, unless a question is waiting there for its answer.
+/// how it ended, unless a question is waiting there for its answer or an
+/// error is still there unread (statuses clear on every key): a late
+/// error, such as a comment GitHub refused, may be its only report.
 fn ended(app: &mut App, id: &PullRequestRef) {
     if looking_at(app, id) {
         return;
@@ -151,7 +153,7 @@ fn ended(app: &mut App, id: &PullRequestRef) {
         return;
     };
     conversation.unread = true;
-    if app.armed.is_some() {
+    if app.armed.is_some() || app.status.as_ref().is_some_and(|s| s.is_error) {
         return;
     }
     app.status = Some(match conversation.session.transcript().last() {
@@ -506,6 +508,27 @@ mod tests {
         assert!(app.armed.is_some(), "quitting asks while it works");
         finished(&mut app, 1);
         assert_eq!(app.status, asking);
+        assert_eq!(mark(&app, &id(1)), Some(Mark::Done));
+    }
+
+    #[test]
+    fn an_unread_error_on_the_status_bar_keeps_its_place() {
+        use revu_review::domain::PostError;
+
+        let mut app = app();
+        ask(&mut app, Ask::FullReview).unwrap();
+        press(&mut app, KeyCode::Char('q'));
+        update(
+            &mut app,
+            Msg::CommentPosted {
+                id: id(1),
+                result: Err(PostError::Refused("locked".into())),
+            },
+        );
+        let error = app.status.clone();
+        assert!(error.as_ref().is_some_and(|s| s.is_error), "{error:?}");
+        finished(&mut app, 1);
+        assert_eq!(app.status, error);
         assert_eq!(mark(&app, &id(1)), Some(Mark::Done));
     }
 
