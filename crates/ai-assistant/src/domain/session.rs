@@ -50,6 +50,9 @@ pub enum AgentEvent {
         turns: Option<u32>,
         cost_usd: Option<f64>,
     },
+    /// It stopped at the turn's spending limit, `cap_usd`, before it
+    /// finished. The reviewer may let it continue ([`Ask::Continue`]).
+    Capped { cap_usd: f64 },
     /// The turn failed, and why.
     Failed(String),
 }
@@ -69,6 +72,10 @@ pub enum Entry {
         turns: Option<u32>,
         cost_usd: Option<f64>,
     },
+    /// It stopped at the spending limit: see [`AgentSession::can_continue`].
+    Capped {
+        cap_usd: f64,
+    },
     Failed(String),
     /// The reviewer stopped the turn.
     Cancelled,
@@ -80,10 +87,16 @@ pub enum Status {
     Working,
 }
 
-/// A turn is already running.
+/// Why a turn can't begin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("The assistant is still working: wait, or Esc to stop it.")]
-pub struct Busy;
+pub enum BeginError {
+    /// A turn is already running.
+    #[error("The assistant is still working: wait, or press Esc twice to stop it.")]
+    Busy,
+    /// Only a turn stopped at the spending limit can be continued.
+    #[error("There is nothing to continue: review the pull request or ask a question.")]
+    NothingToContinue,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentSession {
@@ -120,15 +133,27 @@ impl AgentSession {
         self.session.as_ref()
     }
 
+    /// Whether the last turn stopped at the spending limit, in a session
+    /// it can be continued in.
+    pub fn can_continue(&self) -> bool {
+        self.status == Status::Idle
+            && self.session.is_some()
+            && matches!(self.transcript.last(), Some(Entry::Capped { .. }))
+    }
+
     /// Start a turn asking `ask`: one at a time. Returns the session to
     /// continue, if there is one.
-    pub fn begin(&mut self, ask: &Ask) -> Result<Option<SessionId>, Busy> {
+    pub fn begin(&mut self, ask: &Ask) -> Result<Option<SessionId>, BeginError> {
         if self.status == Status::Working {
-            return Err(Busy);
+            return Err(BeginError::Busy);
+        }
+        if *ask == Ask::Continue && !self.can_continue() {
+            return Err(BeginError::NothingToContinue);
         }
         self.transcript.push(Entry::You(match ask {
             Ask::FullReview => "Review this pull request.".to_owned(),
             Ask::Question(question) => question.as_str().to_owned(),
+            Ask::Continue => "Continue where you stopped.".to_owned(),
         }));
         self.status = Status::Working;
         Ok(self.session.clone())
@@ -148,6 +173,10 @@ impl AgentSession {
             }
             AgentEvent::Finished { turns, cost_usd } => {
                 self.transcript.push(Entry::Finished { turns, cost_usd });
+                self.status = Status::Idle;
+            }
+            AgentEvent::Capped { cap_usd } => {
+                self.transcript.push(Entry::Capped { cap_usd });
                 self.status = Status::Idle;
             }
             AgentEvent::Failed(why) => {
@@ -232,8 +261,52 @@ mod tests {
     fn one_turn_at_a_time() {
         let mut session = AgentSession::new();
         session.begin(&Ask::FullReview).unwrap();
-        assert_eq!(session.begin(&Ask::FullReview), Err(Busy));
+        assert_eq!(session.begin(&Ask::FullReview), Err(BeginError::Busy));
         assert_eq!(session.transcript().len(), 1);
+    }
+
+    #[test]
+    fn only_a_turn_stopped_at_the_limit_can_be_continued() {
+        let mut session = AgentSession::new();
+        // Nothing yet.
+        assert_eq!(
+            session.begin(&Ask::Continue),
+            Err(BeginError::NothingToContinue)
+        );
+        session.begin(&Ask::FullReview).unwrap();
+        session.apply(AgentEvent::Started(id("s-1")));
+        assert!(!session.can_continue(), "still working");
+        session.apply(AgentEvent::Capped { cap_usd: 1.0 });
+        assert_eq!(session.status(), Status::Idle);
+        assert!(session.can_continue());
+        assert_eq!(session.begin(&Ask::Continue), Ok(Some(id("s-1"))));
+        assert_eq!(
+            session.transcript().last(),
+            Some(&Entry::You("Continue where you stopped.".into()))
+        );
+        // Once it finished, there is nothing left to continue.
+        session.apply(AgentEvent::Finished {
+            turns: None,
+            cost_usd: None,
+        });
+        assert!(!session.can_continue());
+        assert_eq!(
+            session.begin(&Ask::Continue),
+            Err(BeginError::NothingToContinue)
+        );
+        assert_eq!(
+            session.status(),
+            Status::Idle,
+            "a refused ask begins nothing"
+        );
+    }
+
+    #[test]
+    fn a_turn_capped_before_it_started_a_session_cant_be_continued() {
+        let mut session = AgentSession::new();
+        session.begin(&Ask::FullReview).unwrap();
+        session.apply(AgentEvent::Capped { cap_usd: 1.0 });
+        assert!(!session.can_continue());
     }
 
     #[test]

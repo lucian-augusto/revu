@@ -15,6 +15,9 @@ pub enum Ask {
     /// A question of the user's, about the pull request: a first turn, or
     /// a follow-up in the same session.
     Question(Question),
+    /// Carry on a turn that stopped at the spending limit, in its session:
+    /// the reviewer allowed more.
+    Continue,
 }
 
 /// A question the user typed: cleaned, not empty, and not huge.
