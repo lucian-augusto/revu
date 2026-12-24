@@ -1,16 +1,10 @@
 //! revu: review GitHub pull requests from your terminal.
 //!
-//! This crate is the composition root: it builds the adapters, injects them
-//! into the feature services ([`bootstrap`]) and runs the TUI ([`tui`]).
+//! The binary only reads the command line and starts the app, which is the
+//! `revu` library.
 
-mod bootstrap;
-mod cli;
-mod config;
-mod logging;
-mod target;
-mod tui;
-
-use cli::Command;
+use revu::cli::{self, Command};
+use revu::{bootstrap, config, logging, tui};
 use revu_github::WEB_HOST;
 use revu_kernel::WebUrl;
 

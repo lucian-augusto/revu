@@ -1,0 +1,24 @@
+[package]
+name = "revu-app-tests"
+description = "The whole app, driven by keys against a fake GitHub"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# Test-only: dev-dependencies are never merged into a normal build, so the
+# fake GitHub's `test-server` client can't reach the `revu` binary even when
+# the whole workspace is built.
+[dev-dependencies]
+revu = { path = "../app" }
+revu-github = { workspace = true, features = ["test-server"] }
+revu-kernel.workspace = true
+crossterm.workspace = true
+ratatui.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+wiremock.workspace = true
+
+[lints]
+workspace = true

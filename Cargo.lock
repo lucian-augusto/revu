@@ -2055,6 +2055,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "revu-app-tests"
+version = "0.1.0"
+dependencies = [
+ "crossterm",
+ "ratatui",
+ "revu",
+ "revu-github",
+ "revu-kernel",
+ "serde_json",
+ "tokio",
+ "wiremock",
+]
+
+[[package]]
 name = "revu-editor"
 version = "0.1.0"
 dependencies = [

@@ -9,7 +9,7 @@ assistant. Rust, modular monolith, package-by-feature, hexagonal modules.
 
 ```
                      ┌──────────────────────────────────────────┐
-                     │  app  (binary `revu`)                    │
+                     │  app  (library + binary `revu`)          │
                      │  ├─ bootstrap.rs   composition root (DI) │
                      │  ├─ config.rs                            │
                      │  ├─ context.rs     feature-to-feature    │
@@ -52,6 +52,7 @@ Crates come in two kinds. Features sit directly under `crates/`; shared librarie
 ```
 crates/
 ├── app/             composition root + UI: the only crate that sees every feature
+├── app-tests/       tests only: the whole app, driven by keys against a fake GitHub
 ├── pull-requests/   a feature module (hexagon): owns its domain, ports and adapters
 ├── …                one folder per feature (review/, ai-assistant/)
 └── shared/          shared libraries: no domain, no ports; used by features, owned by none
@@ -68,7 +69,8 @@ crates/
 | `pull-requests` | `crates/` | feature | `app` | Inbox (PRs that involve me), PR details, changed files, diff parsing, existing comments and reviews. |
 | `review` | `crates/` | feature | `app` | Draft reviews (inline comments), verdict rules (approve / request changes / comment), publishing, conversation comments. |
 | `ai-assistant` | `crates/` | feature | `app` | AI review sessions: prompt policy, transcript, streaming agent events. |
-| `app` | `crates/` | composition root + UI | nobody | Config, DI wiring, mapping between features, ratatui TUI. |
+| `app` | `crates/` | composition root + UI | `app-tests` only | Config, DI wiring, mapping between features, ratatui TUI. A library, so tests can drive it whole; the `revu` binary only reads the command line and calls it. |
+| `app-tests` | `crates/` | tests | nobody | The whole app, driven by keys against a fake GitHub (see *Testing against a fake GitHub*). No code of its own outside `tests/`. |
 
 ### Feature or shared library?
 
@@ -223,6 +225,16 @@ The client sends its token over https only. Tests reach the fake through
 send the requests to `$HTTP_PROXY`, which makes no exception for `127.0.0.1`, so CI runs the tests
 behind a dead one. Crates turn the feature on only under `[dev-dependencies]`, so it never reaches
 the `revu` binary, and CI fails if it does.
+
+App tests (`crates/app-tests`) go one step further: the whole app, as you use it. Each starts revu
+as `main` does (`bootstrap::wire_with` with a client for the fake, then `tui::Session`), presses
+keys, takes GitHub's answers in, and checks what's drawn (a `TestBackend` screen) and what reached
+GitHub. They cover the flows that cross every layer: startup, opening a pull request, posting a
+comment or a review and the list refreshing after it, a refusal, starting on a pull request, and
+a hostile title drawn harmless. Each step waits for what it expects, 5 s at most, never a fixed
+sleep; requests the app sends together aren't expected in any order. They don't cover the terminal
+itself (keys reach `Session` directly), the browser, or timers such as the list's catch-up refresh
+20 s after a post, which unit tests cover.
 
 Checking against the real GitHub stays manual: live runs on a private sandbox repository, each with
 its owner's go-ahead, never in CI.

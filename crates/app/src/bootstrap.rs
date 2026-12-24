@@ -40,7 +40,12 @@ pub async fn wire(config: Config) -> anyhow::Result<Services> {
         ms = started.elapsed().as_millis(),
         "connecting to GitHub took"
     );
+    Ok(wire_with(github, config))
+}
 
+/// Inject `github` into the feature services: [`wire`] once connected, or a
+/// test with a client for a fake GitHub.
+pub fn wire_with(github: GithubClient, config: Config) -> Services {
     let reviews = Arc::new(GithubReviews::new(github.clone()));
     let review = Arc::new(ReviewService::new(reviews.clone(), reviews));
     let pull_requests = Arc::new(GithubPullRequests::new(github));
@@ -50,9 +55,9 @@ pub async fn wire(config: Config) -> anyhow::Result<Services> {
     );
     let pull_request = Arc::new(PullRequestInspector::new(pull_requests));
 
-    Ok(Services {
+    Services {
         inbox,
         pull_request,
         review,
-    })
+    }
 }

@@ -3,7 +3,8 @@ use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-/// The filter for other people's text: see [`revu_kernel::text::plain`].
+/// The filter for other people's text: `revu_kernel::text::plain`.
+// Not a link: on a re-export in a library, it crashes rustdoc 1.94.
 pub use revu_kernel::text::plain;
 
 /// The start of `text` that fills `columns`: cleaned as [`plain`] does,
