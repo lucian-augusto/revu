@@ -13,9 +13,15 @@ the time limit, and the value keeps the promises noted in the target.
 | `open_box` | what's typed or pasted in the PR list's "open a pull request" box | whoever wrote the link |
 
 This is its own Cargo workspace, so the app's builds, MSRV and checks never
-see it. It has its own lockfile: when `revu-kernel` or `revu-pull-requests`
-gains a dependency, run `cargo update -w --manifest-path fuzz/Cargo.toml`
-and commit `fuzz/Cargo.lock` (CI's `fuzz-check` fails until then).
+see it. It has its own lockfile, which holds the root lockfile's versions, so
+it brings in nothing `cargo-deny` and Dependabot's cooldown haven't seen. When
+the root `Cargo.lock` changes, refresh it from there and commit it (CI's
+`fuzz-check` fails until then):
+
+```sh
+cp Cargo.lock fuzz/Cargo.lock
+cargo metadata --manifest-path fuzz/Cargo.toml --format-version 1 >/dev/null
+```
 
 ## Running
 
