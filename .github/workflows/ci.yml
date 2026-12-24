@@ -180,22 +180,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fuzz
-      # fuzz/Cargo.lock must hold the versions the root lockfile holds, so it
-      # brings in nothing cargo-deny and the cooldown haven't seen.
-      - name: fuzz/Cargo.lock matches Cargo.lock
-        run: |
-          # A crate in both lockfiles whose version in fuzz/ isn't in the root.
-          drift=$(awk -F'"' '
-            /^name = /     { n = $2 }
-            /^version = "/ { if (FILENAME == ARGV[1]) { root[n]; have[n " " $2] }
-                             else if ((n in root) && !((n " " $2) in have)) print n, $2 }
-          ' Cargo.lock fuzz/Cargo.lock)
-          if [ -n "$drift" ]; then
-            echo "fuzz/Cargo.lock has versions Cargo.lock doesn't:"
-            echo "$drift"
-            echo "see fuzz/README.md to refresh it"
-            exit 1
-          fi
+      # fuzz/Cargo.lock may hold no version the root lockfile hasn't vetted
+      # (cargo-deny and the cooldown see only the root).
+      - run: fuzz/check-lockfile.sh
       - run: cargo check --manifest-path fuzz/Cargo.toml --locked --bins
 
   # The check merges require. It passes when every other job passed or was
