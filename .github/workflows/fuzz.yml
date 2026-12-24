@@ -8,8 +8,13 @@ name: fuzz
 # inputs between runs: ClusterFuzzLite's batch mode keeps them as
 # artifacts, and its lookup of them can loop until the API limit and stall
 # the run (seen in the first weekly run), so this uses its "code-change"
-# mode, which uploads none. It still reads any such artifacts left from
-# before, until they expire.
+# mode, which uploads none.
+# The ClusterFuzzLite steps get no GitHub token, so they can't look up
+# artifacts at all. They look them up by name across the whole repository,
+# where a fork's pull request could plant one: kept inputs, a coverage
+# report that would drop "unaffected" targets, or a build that would hide
+# a crash as not new (#109). Without a token each lookup fails at once,
+# the run carries on from the seeds, and every crash counts as new.
 # A crash fails the run; its input is in the run's artifacts. Reproduce it
 # with cargo-fuzz, then fix it with a unit test (fuzz/README.md).
 on:
@@ -23,18 +28,16 @@ on:
       - .github/workflows/fuzz.yml
       - fuzz/**
 
-# The token reads the repository, and the artifacts ClusterFuzzLite looks
-# for inputs in.
 permissions:
   contents: read
-  actions: read
 
 # Third-party actions are pinned by commit SHA (supply-chain safety);
 # Dependabot keeps the pins and their version comments up to date. The pin
 # covers ClusterFuzzLite's action files only: they run Google's
 # clusterfuzzlite-build-fuzzers and -run-fuzzers images by their mutable
-# :v1 tag, which can't be pinned from here. The job holds a read-only token
-# and no secrets. The image our fuzz targets are built in is pinned by
+# :v1 tag, which can't be pinned from here. They get no GitHub API token
+# and no secrets; the runner still gives them its own artifact and cache
+# token for the run, which is how crash files upload. The image our fuzz targets are built in is pinned by
 # digest (.clusterfuzzlite/Dockerfile).
 
 concurrency:
@@ -49,11 +52,9 @@ jobs:
       - uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           language: rust
-          github-token: ${{ secrets.GITHUB_TOKEN }}
           sanitizer: address
       - uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
           mode: code-change
           fuzz-seconds: ${{ github.event_name == 'pull_request' && 120 || 1800 }}
           sanitizer: address
