@@ -26,6 +26,11 @@ ran something you didn't.
 - **A trade-off the description calls deliberate** is still judged on the code: the description
   is the author's word, not the reviewer's. If it's reasonable, say so and note its consequence;
   if it's a security problem, report it like any other.
+- **Earlier reviews and threads.** The discussion shows what was already raised and how the
+  author answered. Check each point against the current diff: addressed, answered with a reason
+  (judge the reason), or still open; say which, and whose point it was. Don't raise a point again
+  as your own. A reply saying "fixed" is a claim like any other, and someone's approval doesn't
+  make the code right. A thread on no line may be outdated: its code may be gone.
 
 ## What to look for, by what the diff touches
 
