@@ -71,6 +71,10 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
                     pull_request::SEARCH_TYPING_HINTS
                 }
                 PullRequestTab::Files => pull_request::FILES_HINTS,
+                PullRequestTab::Assistant if screen.assistant.typing => {
+                    pull_request::ASSISTANT_TYPING_HINTS
+                }
+                PullRequestTab::Assistant => pull_request::ASSISTANT_HINTS,
             },
         }),
     };
@@ -99,6 +103,7 @@ fn help(app: &App) -> &'static [(&'static str, &'static str)] {
         Screen::PullRequest(ref screen) => match screen.tab {
             PullRequestTab::Summary => pull_request::SUMMARY_HELP,
             PullRequestTab::Files => pull_request::FILES_HELP,
+            PullRequestTab::Assistant => pull_request::ASSISTANT_HELP,
         },
     }
 }
@@ -147,13 +152,13 @@ mod tests {
 
     use super::{HELP_KEYS, HELP_WIDTH};
     use crate::tui::inbox;
-    use crate::tui::pull_request::{FILES_HELP, SUMMARY_HELP};
+    use crate::tui::pull_request::{ASSISTANT_HELP, FILES_HELP, SUMMARY_HELP};
 
     /// A line too long for the popup is cut mid-word, without a sign.
     #[test]
     fn every_help_line_fits_the_popup() {
         let room = usize::from(HELP_WIDTH) - 2;
-        for help in [inbox::HELP, SUMMARY_HELP, FILES_HELP] {
+        for help in [inbox::HELP, SUMMARY_HELP, FILES_HELP, ASSISTANT_HELP] {
             for (keys, action) in help {
                 assert!(keys.width() <= HELP_KEYS, "{keys:?}");
                 assert!(1 + HELP_KEYS + action.width() <= room, "{action:?} is cut");

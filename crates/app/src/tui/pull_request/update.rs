@@ -18,15 +18,26 @@ pub(crate) fn on_key(screen: &mut PullRequestScreen, key: KeyEvent) -> Vec<Effec
         },
         KeyCode::Char('1') => screen.tab = PullRequestTab::Summary,
         KeyCode::Char('2') => screen.tab = PullRequestTab::Files,
-        KeyCode::Tab | KeyCode::BackTab => {
+        KeyCode::Char('3') => screen.tab = PullRequestTab::Assistant,
+        KeyCode::Tab => {
             screen.tab = match screen.tab {
                 PullRequestTab::Summary => PullRequestTab::Files,
+                PullRequestTab::Files => PullRequestTab::Assistant,
+                PullRequestTab::Assistant => PullRequestTab::Summary,
+            };
+        }
+        KeyCode::BackTab => {
+            screen.tab = match screen.tab {
+                PullRequestTab::Summary => PullRequestTab::Assistant,
                 PullRequestTab::Files => PullRequestTab::Summary,
+                PullRequestTab::Assistant => PullRequestTab::Files,
             };
         }
         _ => match screen.tab {
             PullRequestTab::Summary => on_summary_key(screen, key.code),
             PullRequestTab::Files => files::on_key(screen, key),
+            // Its own keys are taken before these (`assistant::keys`).
+            PullRequestTab::Assistant => {}
         },
     }
     Vec::new()
@@ -100,15 +111,22 @@ mod tests {
 
     #[test]
     fn tabs_switch_with_tab_and_numbers() {
+        use PullRequestTab::{Assistant, Files, Summary};
         let mut app = open_pr(&[1]);
-        assert_eq!(pr_screen(&mut app).tab, PullRequestTab::Summary);
-        press(&mut app, KeyCode::Tab);
-        assert_eq!(pr_screen(&mut app).tab, PullRequestTab::Files);
-        press(&mut app, KeyCode::BackTab);
-        assert_eq!(pr_screen(&mut app).tab, PullRequestTab::Summary);
-        press(&mut app, KeyCode::Char('2'));
-        assert_eq!(pr_screen(&mut app).tab, PullRequestTab::Files);
-        press(&mut app, KeyCode::Char('1'));
-        assert_eq!(pr_screen(&mut app).tab, PullRequestTab::Summary);
+        assert_eq!(pr_screen(&mut app).tab, Summary);
+        for (key, tab) in [
+            (KeyCode::Tab, Files),
+            (KeyCode::Tab, Assistant),
+            (KeyCode::Tab, Summary),
+            (KeyCode::BackTab, Assistant),
+            (KeyCode::BackTab, Files),
+            (KeyCode::BackTab, Summary),
+            (KeyCode::Char('3'), Assistant),
+            (KeyCode::Char('2'), Files),
+            (KeyCode::Char('1'), Summary),
+        ] {
+            press(&mut app, key);
+            assert_eq!(pr_screen(&mut app).tab, tab, "after {key:?}");
+        }
     }
 }
