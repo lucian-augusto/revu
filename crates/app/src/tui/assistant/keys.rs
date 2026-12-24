@@ -6,12 +6,13 @@
 //! Stopping a turn and deleting a conversation ask first.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use revu_ai_assistant::domain::{Ask, Question, Status as AgentStatus};
+use revu_ai_assistant::domain::{Ask, MAX_QUESTION_CHARS, Question, Status as AgentStatus};
 
 use super::{ask, close, question_line, stop};
 use crate::tui::app::{App, Confirm, Screen, Status};
 use crate::tui::msg::Effect;
 use crate::tui::update::PAGE;
+use crate::tui::view::format::thousands;
 
 /// Whether the question line on screen takes the keys.
 pub fn is_typing(app: &App) -> bool {
@@ -21,10 +22,17 @@ pub fn is_typing(app: &App) -> bool {
 }
 
 /// Text pasted into the question line. Its line breaks stay: a question
-/// may have several lines.
+/// may have several lines. What doesn't fit is said, so a question cut
+/// off at the limit isn't sent without knowing.
 pub fn paste(app: &mut App, text: &str) {
     if let Screen::PullRequest(screen) = &mut app.screen {
-        screen.assistant.line.insert_str(text);
+        let dropped = screen.assistant.line.insert_str(text);
+        if dropped > 0 {
+            app.status = Some(Status::error(format!(
+                "{dropped} characters were left out: a question holds at most {}.",
+                thousands(MAX_QUESTION_CHARS)
+            )));
+        }
     }
 }
 
@@ -286,6 +294,21 @@ mod tests {
         assert_eq!(
             asked(&effects),
             &Ask::Question(Question::parse("one\ntwo").unwrap())
+        );
+    }
+
+    #[test]
+    fn a_paste_past_the_limit_says_what_was_left_out() {
+        let mut app = app();
+        press(&mut app, KeyCode::Enter);
+        update(&mut app, Msg::Paste("x".repeat(MAX_QUESTION_CHARS + 20)));
+        assert_eq!(
+            pr_screen(&mut app).assistant.line.text().chars().count(),
+            MAX_QUESTION_CHARS
+        );
+        assert_eq!(
+            status(&app),
+            "20 characters were left out: a question holds at most 4,000."
         );
     }
 
