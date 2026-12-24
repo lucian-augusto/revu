@@ -1,11 +1,15 @@
 name: fuzz
 
 # ClusterFuzzLite runs the fuzz targets in fuzz/ (see fuzz/README.md):
-# - weekly, for 30 minutes, keeping the inputs it finds between runs (as
-#   this workflow's artifacts), then pruning them to those that add
-#   coverage;
+# - weekly, and by hand from the Actions tab, for 30 minutes;
 # - for 2 minutes on a pull request that changes the fuzzing setup, so a
 #   broken setup fails there and not on the next scheduled run.
+# Each run starts from the committed seeds (fuzz/seeds/). It keeps no
+# inputs between runs: ClusterFuzzLite's batch mode keeps them as
+# artifacts, and its lookup of them can loop until the API limit and stall
+# the run (seen in the first weekly run), so this uses its "code-change"
+# mode, which uploads none. It still reads any such artifacts left from
+# before, until they expire.
 # A crash fails the run; its input is in the run's artifacts. Reproduce it
 # with cargo-fuzz, then fix it with a unit test (fuzz/README.md).
 on:
@@ -19,7 +23,8 @@ on:
       - .github/workflows/fuzz.yml
       - fuzz/**
 
-# The token reads the inputs earlier runs kept, from their artifacts.
+# The token reads the repository, and the artifacts ClusterFuzzLite looks
+# for inputs in.
 permissions:
   contents: read
   actions: read
@@ -28,7 +33,7 @@ permissions:
 # Dependabot keeps the pins and their version comments up to date. The pin
 # covers ClusterFuzzLite's action files only: they run Google's
 # clusterfuzzlite-build-fuzzers and -run-fuzzers images by their mutable
-# :v1 tag, which can't be pinned from here. The jobs hold a read-only token
+# :v1 tag, which can't be pinned from here. The job holds a read-only token
 # and no secrets. The image our fuzz targets are built in is pinned by
 # digest (.clusterfuzzlite/Dockerfile).
 
@@ -37,42 +42,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  batch:
-    if: github.event_name != 'pull_request'
+  fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    steps:
-      - uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
-        with:
-          language: rust
-          sanitizer: address
-      - uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          mode: batch
-          fuzz-seconds: 1800
-          sanitizer: address
-
-  prune:
-    needs: batch
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
-        with:
-          language: rust
-          sanitizer: address
-      - uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          mode: prune
-          fuzz-seconds: 600
-          sanitizer: address
-
-  pull-request:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
     steps:
       - uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
@@ -83,5 +55,5 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           mode: code-change
-          fuzz-seconds: 120
+          fuzz-seconds: ${{ github.event_name == 'pull_request' && 120 || 1800 }}
           sanitizer: address
