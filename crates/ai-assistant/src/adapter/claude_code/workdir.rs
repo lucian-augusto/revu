@@ -31,15 +31,19 @@ pub fn create() -> io::Result<TempDir> {
 /// A session's working directory. When the last turn holding it lets go,
 /// the folder is removed, and so is the folder where Claude Code saved the
 /// conversation. Claude Code names that one after the working directory's
-/// real path, each character but an ASCII letter or digit turned into `-`,
-/// under `projects/` in its config folder; the working directory is new,
-/// so that folder holds this session alone.
+/// path, each character but an ASCII letter or digit turned into `-`, under
+/// `projects/` in its config folder; the working directory is new, so that
+/// folder holds this session alone. Which path is the system's: macOS
+/// reports the real one (`/private/var/…` for `/var/…`), while Windows may
+/// keep the one `claude` was started in, short names (`LUCIAN~1`) and all.
+/// So both names are removed.
 #[derive(Debug)]
 pub struct SessionDir {
     dir: TempDir,
-    /// Where Claude Code saves the conversation, if its config folder is
-    /// known.
-    saved: Option<PathBuf>,
+    /// Where Claude Code may save the conversation: named after the path as
+    /// given and after the real one (one name when they're the same);
+    /// none when its config folder isn't known.
+    saved: Vec<PathBuf>,
     /// The reviewer closed the session: a turn still running in it must
     /// not list it again.
     closed: AtomicBool,
@@ -49,7 +53,7 @@ impl SessionDir {
     /// A new folder, for a `claude` that keeps its data in `claude_config`.
     pub fn create(claude_config: Option<&Path>) -> io::Result<Self> {
         let dir = create()?;
-        let saved = claude_config.and_then(|config| saved_in(config, dir.path()));
+        let saved = claude_config.map_or_else(Vec::new, |config| saved_in(config, dir.path()));
         Ok(Self {
             dir,
             saved,
@@ -76,26 +80,33 @@ impl Drop for SessionDir {
         // `revu-assistant-…`, so nothing else is in its way. Best effort:
         // a folder that can't be removed stays, as Claude Code's own
         // sessions do. The working directory removes itself.
-        if let Some(saved) = &self.saved
-            && fs::symlink_metadata(saved).is_ok_and(|meta| meta.is_dir())
-        {
-            let _ = fs::remove_dir_all(saved);
+        for saved in &self.saved {
+            if fs::symlink_metadata(saved).is_ok_and(|meta| meta.is_dir()) {
+                let _ = fs::remove_dir_all(saved);
+            }
         }
     }
 }
 
-/// The folder in `config` where Claude Code saves the conversations run in
-/// `dir`.
-fn saved_in(config: &Path, dir: &Path) -> Option<PathBuf> {
-    let real = fs::canonicalize(dir).ok()?;
-    let real = real.to_str()?;
-    // Windows gives the real path as `\\?\C:\…`; Claude Code sees `C:\…`.
-    let real = real.strip_prefix(r"\\?\").unwrap_or(real);
-    let name: String = real
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+/// The folders in `config` where Claude Code may save the conversations
+/// run in `dir`: after `dir` as given, and after its real path.
+fn saved_in(config: &Path, dir: &Path) -> Vec<PathBuf> {
+    let real = fs::canonicalize(dir).ok();
+    let mut saved: Vec<PathBuf> = [Some(dir), real.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter_map(Path::to_str)
+        // Windows gives the real path as `\\?\C:\…`; Claude Code sees `C:\…`.
+        .map(|path| path.strip_prefix(r"\\?\").unwrap_or(path))
+        .map(|path| {
+            path.chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect::<String>()
+        })
+        .map(|name| config.join("projects").join(name))
         .collect();
-    Some(config.join("projects").join(name))
+    saved.dedup();
+    saved
 }
 
 /// Make `dir` hold exactly `files`: what an earlier turn wrote goes first,
@@ -259,7 +270,7 @@ mod tests {
     fn claude_codes_copy_is_named_after_the_real_path() {
         let config = tempfile::tempdir().unwrap();
         let session = SessionDir::create(Some(config.path())).unwrap();
-        let saved = session.saved.clone().unwrap();
+        let saved = session.saved.last().unwrap().clone();
         assert_eq!(saved.parent().unwrap(), config.path().join("projects"));
         let name = saved.file_name().unwrap().to_str().unwrap();
         assert!(name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
@@ -282,8 +293,8 @@ mod tests {
         // As Claude Code names `~/.herdr/x` `-Users-me--herdr-x`.
         let parent = tempfile::Builder::new().prefix("a.b_c").tempdir().unwrap();
         let config = Path::new("/c");
-        let saved = saved_in(config, parent.path()).unwrap();
-        let name = saved.file_name().unwrap().to_str().unwrap();
+        let saved = saved_in(config, parent.path());
+        let name = saved[0].file_name().unwrap().to_str().unwrap();
         assert!(name.contains("-a-b-c"), "{name}");
         assert!(name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     }
@@ -294,7 +305,10 @@ mod tests {
         let other = config.path().join("projects/-home-me-dev-api");
         fs::create_dir_all(&other).unwrap();
         let session = SessionDir::create(Some(config.path())).unwrap();
-        let (dir, saved) = (session.path().to_owned(), session.saved.clone().unwrap());
+        let (dir, saved) = (
+            session.path().to_owned(),
+            session.saved.last().unwrap().clone(),
+        );
         fs::create_dir_all(&saved).unwrap();
         fs::write(saved.join("s-1.jsonl"), "the pull request").unwrap();
 
@@ -304,6 +318,28 @@ mod tests {
         assert!(other.exists(), "only the session's own");
     }
 
+    #[test]
+    fn the_copy_named_after_the_path_as_given_goes_too() {
+        // On macOS the temp folder is given as /var/…, really /private/var/…;
+        // on Windows it may be given with short names. Elsewhere the two
+        // are the same, and there is one name.
+        let config = tempfile::tempdir().unwrap();
+        let session = SessionDir::create(Some(config.path())).unwrap();
+        let as_given: String = session
+            .path()
+            .to_str()
+            .unwrap()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let as_given = config.path().join("projects").join(as_given);
+        assert_eq!(session.saved[0], as_given);
+        fs::create_dir_all(&as_given).unwrap();
+        fs::write(as_given.join("s-1.jsonl"), "the pull request").unwrap();
+        drop(session);
+        assert!(!as_given.exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_link_in_place_of_claude_codes_copy_isnt_followed() {
@@ -311,9 +347,10 @@ mod tests {
         let target = tempfile::tempdir().unwrap();
         fs::write(target.path().join("keep"), "mine").unwrap();
         let session = SessionDir::create(Some(config.path())).unwrap();
-        let saved = session.saved.clone().unwrap();
-        fs::create_dir_all(saved.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(target.path(), &saved).unwrap();
+        fs::create_dir_all(config.path().join("projects")).unwrap();
+        for saved in &session.saved {
+            std::os::unix::fs::symlink(target.path(), saved).unwrap();
+        }
         drop(session);
         assert_eq!(
             fs::read_to_string(target.path().join("keep")).unwrap(),
@@ -325,7 +362,7 @@ mod tests {
     fn without_a_config_folder_only_the_working_folder_goes() {
         let session = SessionDir::create(None).unwrap();
         let dir = session.path().to_owned();
-        assert!(session.saved.is_none());
+        assert!(session.saved.is_empty());
         drop(session);
         assert!(!dir.exists());
     }

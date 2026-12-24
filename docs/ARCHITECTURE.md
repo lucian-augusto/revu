@@ -269,9 +269,10 @@ no second, weaker setup.
 - Its tools are `Read`, `Grep` and `Glob` (`--tools`), and `--restricted` confines them to the working
   directory: a fresh folder only the user can open (0700), holding only the files revu wrote. A follow-up turn
   runs in its session's folder, where `claude --resume` finds it.
-- Claude Code keeps each conversation in a folder of its own, `projects/<the working directory's real path, each
+- Claude Code keeps each conversation in a folder of its own, `projects/<the working directory's path, each
   character but a letter or digit turned into ->` in its config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`),
-  which is what `--resume` reads. It holds the PR's text the agent saw. When a session is closed, or revu exits,
+  which is what `--resume` reads. The path is the system's: macOS reports the real one, Windows may keep the short
+  names it was given, so revu removes the folder under both names. It holds the PR's text the agent saw. When a session is closed, or revu exits,
   revu removes its working directory and that folder, once no turn in the session runs; a session closed while a
   turn runs stays closed. The working directory is new, so the folder holds that session alone; revu never
   follows a link there. A crash leaves both behind, as with any Claude Code session.
