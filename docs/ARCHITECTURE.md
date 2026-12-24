@@ -172,10 +172,11 @@ Rules:
   - comments can't be empty.
 - **AgentSession:** transcript + status (idle/working) + session id for resuming.
   It changes only by beginning a turn (one at a time) and by applying `AgentEvent`s
-  (`Started`, `Text`, `ToolUse`, `Finished`, `Failed`); events after a cancelled turn are dropped.
+  (`Started`, `Text`, `ToolUse`, `Finished`, `Capped`, `Failed`); events after a cancelled turn are dropped.
+  Only a turn that ended `Capped`, in a session, can be continued.
   The session id comes from the agent's output and goes back on its command line, so it is checked
   (letters, digits, `-`, `_`, starting with a letter or digit, so it can't pass for an option).
-- **PromptPolicy:** a `ReviewContext` and an `Ask` (full review or a question) become a `Prompt`:
+- **PromptPolicy:** a `ReviewContext` and an `Ask` (full review, a question, or continue) become a `Prompt`:
   revu's system text, the message, and files for the working directory (see §7.1, *Prompt*).
 
 ## 6. GitHub API usage
@@ -231,8 +232,14 @@ its owner's go-ahead, never in CI.
 
 Ports: `AssistReview::ask(context, ask, resume)` (inbound) builds the prompt and hands an `AgentTurn`
 to `ReviewAgent::run(turn)` (outbound). Both return a `tokio::sync::mpsc::Receiver<AgentEvent>`; the
-last event is `Finished` or `Failed`, and dropping the receiver stops the turn. A follow-up question in a
-session sends only the question; a full review sends the pull request again, as it may have changed.
+last event is `Finished`, `Capped` or `Failed`, and dropping the receiver stops the turn. A follow-up question in a
+session sends only the question; a full review sends the pull request again, as it may have changed, and the
+working directory is emptied first, so an old diff can't be read as the new one. When everything fits in the
+message, the agent is told its folder is empty, so it doesn't spend tool uses looking.
+
+A turn that reaches its spending limit ends `Capped`, not failed: the reviewer may let it continue
+(`Ask::Continue`), which resumes the session asking it to carry on where it stopped.
+`AssistReview::close(session)` ends a session: see *What the agent can read* below.
 
 First adapter is **Claude Code headless**: `claude -p --output-format stream-json --verbose`.
 - The prompt is sent on stdin, so large diffs never hit argv limits.
@@ -260,11 +267,14 @@ no second, weaker setup.
 
 **What the agent can read.**
 - Its tools are `Read`, `Grep` and `Glob` (`--tools`), and `--restricted` confines them to the working
-  directory: a fresh folder only the user can open (0700), holding only the files revu wrote, removed when revu
-  exits. A follow-up turn runs in its session's folder, where `claude --resume` finds it.
-- Claude Code keeps each conversation in its own folder (`~/.claude/projects/`), which is what `--resume` reads.
-  So the PR's text the agent saw stays there after revu exits, as it does for any Claude Code session; deleting
-  revu's conversations when they close is a later step.
+  directory: a fresh folder only the user can open (0700), holding only the files revu wrote. A follow-up turn
+  runs in its session's folder, where `claude --resume` finds it.
+- Claude Code keeps each conversation in a folder of its own, `projects/<the working directory's real path, each
+  character but a letter or digit turned into ->` in its config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`),
+  which is what `--resume` reads. It holds the PR's text the agent saw. When a session is closed, or revu exits,
+  revu removes its working directory and that folder, once no turn in the session runs; a session closed while a
+  turn runs stays closed. The working directory is new, so the folder holds that session alone; revu never
+  follows a link there. A crash leaves both behind, as with any Claude Code session.
 - Deny rules always win over allow rules. So, though `--restricted` already keeps reads in the folder, the settings
   revu passes (`--settings`) also deny the known secret locations by name:
   `~/.ssh`, `~/.config/gh`, `~/.gnupg`, `~/.aws`, `~/.config/gcloud`, `~/.kube`, `~/.netrc`, `~/.git-credentials`
