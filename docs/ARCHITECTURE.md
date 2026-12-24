@@ -350,8 +350,15 @@ no second, weaker setup.
   with a random code for the run (`untrusted-pr-data-<32 hex digits>`, from the standard library's randomly keyed
   hasher), so the text can't close the frame early: it is written before the code exists. If the text holds the
   code anyway, no prompt is built.
+- The frame holds the PR's details, its description, its **discussion** (reviews with their verdicts, the
+  conversation, and inline threads with their file and line, or "not on a line" when outdated or about a whole
+  file; each remark with its author, role and time) and the changed files with their diffs. GitHub's REST API
+  doesn't say whether a thread was resolved, so the agent isn't told.
 - Diffs past a budget (200 KB) go into files the agent reads, framed the same way. revu names them
-  (`diff/0001.diff`, by position): a path from the PR never becomes a file name.
+  (`diff/0001.diff`, by position): a path from the PR never becomes a file name. A discussion past 100 KB goes
+  into `discussion.txt` the same way.
+- When a list was cut by GitHub or had items revu couldn't read (files, reviews, conversation, inline comments),
+  revu says so outside the frame, in its own words, and asks the agent to say its review covers only what it got.
 - After the run's rules, the system prompt carries revu's **review guide** (`domain/review_guide.md`): what to
   look for by what the diff touches, the security threat model, severities, the full review's format and its
   verdicts. It is compiled in and sent on every turn, follow-ups included, rather than left as a file for the agent
