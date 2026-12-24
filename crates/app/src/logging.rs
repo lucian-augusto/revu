@@ -176,6 +176,8 @@ mod tests {
             Some(" TRACE "),
             Some("off"),
             Some("debug,h2=debug"),
+            // A level in a filter, in any case.
+            Some("DEBUG,h2=debug"),
             Some("revu_github=trace"),
         ] {
             assert!(read(value).1, "{value:?}");
