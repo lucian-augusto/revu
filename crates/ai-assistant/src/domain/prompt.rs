@@ -262,7 +262,7 @@ fn frame_data(context: &ReviewContext) -> (String, Vec<(String, String)>) {
     for (i, file) in context.files.iter().enumerate() {
         let patch = file.patch.as_deref().map(clean_lines);
         let place = match &patch {
-            None => "no diff from GitHub".to_owned(),
+            None => "no diff (binary, too large, or not loaded)".to_owned(),
             Some(patch) if patch.len() <= budget => {
                 budget -= patch.len();
                 inline.push_str(&format!(
@@ -545,7 +545,11 @@ mod tests {
             data.contains("- small.rs (modified, +1 -1): diff below"),
             "a later file still fits"
         );
-        assert!(data.contains("- logo.png (modified, +1 -1): no diff from GitHub"));
+        assert!(
+            data.contains(
+                "- logo.png (modified, +1 -1): no diff (binary, too large, or not loaded)"
+            )
+        );
         assert!(!data.contains("xxxxxxxxxx"), "the big diff isn't inline");
 
         let files = prompt.files.as_deref().unwrap();

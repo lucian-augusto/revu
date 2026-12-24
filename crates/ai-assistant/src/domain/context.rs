@@ -91,7 +91,8 @@ pub struct ContextFile {
     pub status: String,
     pub additions: u64,
     pub deletions: u64,
-    /// The unified diff, without the `diff --git` header; `None` when
-    /// GitHub gave none (a binary file, or one too large).
+    /// The unified diff, without the `diff --git` header; `None` when there
+    /// is none to read: GitHub gave none (a binary file, or one too large),
+    /// or revu didn't load or couldn't read it.
     pub patch: Option<String>,
 }

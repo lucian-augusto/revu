@@ -9,6 +9,7 @@
 pub mod bootstrap;
 pub mod cli;
 pub mod config;
+mod context;
 pub mod logging;
 mod target;
 pub mod tui;
