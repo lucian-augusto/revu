@@ -15,6 +15,7 @@ pub use search::DiffSearch;
 pub(crate) use search::on_key as on_search_key;
 pub(super) use update::on_key;
 use view::DiffLayout;
+pub(super) use view::diff_lines;
 pub(super) use view::draw;
 
 /// The Files tab: a file list and the selected file's diff.

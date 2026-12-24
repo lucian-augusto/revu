@@ -1,14 +1,18 @@
 //! `R` on the Files tab: reply in a comment thread on the cursor's line,
-//! posted at once (a review can't carry replies to existing threads).
+//! posted at once (a review can't carry replies to existing threads). On a
+//! line without one, `R` reaches the file's threads not on a line of the
+//! diff: outdated ones, and comments on the whole file.
 
 use revu_pull_requests::domain::ReviewThread;
 
 use super::PullRequestScreen;
+use super::files::diff_lines;
 use crate::tui::compose::{Compose, Purpose, ReplyTo};
 
 /// `R`: bring back a kept reply, or open one on the newest thread on the
-/// cursor's line, showing the comments if `h` hid them. `Err` says why
-/// there is nothing to reply to, for the status bar.
+/// cursor's line (else among the file's threads not on a line), showing the
+/// comments if `h` hid them. `Err` says why there is nothing to reply to,
+/// for the status bar.
 pub fn open(screen: &mut PullRequestScreen) -> Result<(), String> {
     if let Some(window) = &mut screen.reply {
         window.open = true;
@@ -23,7 +27,7 @@ pub fn open(screen: &mut PullRequestScreen) -> Result<(), String> {
     Ok(())
 }
 
-/// `R` in an empty reply, on a line with several threads: the next one.
+/// `R` in an empty reply, among several threads: the next one.
 pub fn next(screen: &mut PullRequestScreen) {
     let index = match screen.reply.as_ref().map(|w| &w.purpose) {
         Some(Purpose::Reply(to)) => to.index + 1,
@@ -36,7 +40,7 @@ pub fn next(screen: &mut PullRequestScreen) {
     }
 }
 
-/// The thread at `index` (wrapping) among those on the cursor's line.
+/// The thread at `index` (wrapping) among those [`threads_here`] offers.
 fn reply_to(screen: &PullRequestScreen, index: usize) -> Result<ReplyTo, String> {
     let threads = threads_here(screen)?;
     let index = index % threads.len();
@@ -50,10 +54,10 @@ fn reply_to(screen: &PullRequestScreen, index: usize) -> Result<ReplyTo, String>
         // whose first comment wasn't loaded starts with a reply: its
         // `in_reply_to` is the first comment.
         thread: first.in_reply_to.unwrap_or(first.id),
-        place: thread
-            .anchor
-            .as_ref()
-            .map_or_else(|| thread.path.clone(), ToString::to_string),
+        place: thread.anchor.as_ref().map_or_else(
+            || format!("{}, not on a line", thread.path),
+            ToString::to_string,
+        ),
         author: first.author.clone(),
         last: (
             last.author.clone(),
@@ -65,19 +69,45 @@ fn reply_to(screen: &PullRequestScreen, index: usize) -> Result<ReplyTo, String>
     })
 }
 
-/// The threads on the cursor's line, the most recently active first.
+/// The threads on the cursor's line; on a line without one (or a hunk's
+/// header, or a file without a diff), the file's threads that aren't on a
+/// line of its diff, as listed at its top. The most recently active first.
 fn threads_here(screen: &PullRequestScreen) -> Result<Vec<&ReviewThread>, String> {
     let Some(pr) = &screen.pull_request else {
         return Err("The pull request is still loading.".into());
     };
-    let anchor = screen.cursor_anchor()?;
-    let mut threads: Vec<&ReviewThread> = pr
-        .threads
-        .iter()
-        .filter(|t| t.anchor.as_ref() == Some(&anchor) && !t.comments.is_empty())
+    let Some(file) = screen.selected_file() else {
+        return Err("There is no file to reply on.".into());
+    };
+    let here = screen.cursor_anchor();
+    let with_comments: Vec<&ReviewThread> = pr
+        .threads_in(&file.path)
+        .filter(|t| !t.comments.is_empty())
         .collect();
+    let mut threads: Vec<&ReviewThread> = match &here {
+        Ok(anchor) => with_comments
+            .iter()
+            .copied()
+            .filter(|t| t.anchor.as_ref() == Some(anchor))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
     if threads.is_empty() {
-        return Err("No comment thread on this line to reply to (c writes a draft).".into());
+        let lines = diff_lines(file);
+        threads = with_comments
+            .into_iter()
+            .filter(|t| {
+                t.anchor
+                    .as_ref()
+                    .is_none_or(|a| !lines.contains(&(a.side, a.line)))
+            })
+            .collect();
+    }
+    if threads.is_empty() {
+        return Err(match here {
+            Ok(_) => "No comment thread on this line to reply to (c writes a draft).".into(),
+            Err(why) => why.into(),
+        });
     }
     threads.sort_by_key(|t| std::cmp::Reverse(t.comments.last().map(|c| c.created_at)));
     Ok(threads)
@@ -223,13 +253,113 @@ mod tests {
         );
     }
 
+    /// The fixture without cy's thread: every thread on a line.
+    fn only_on_lines(row: usize) -> App {
+        let mut pr = fixtures::with_comments(42);
+        pr.threads.retain(ReviewThread::is_on_a_line);
+        files_with(pr, row)
+    }
+
     #[test]
     fn no_thread_on_the_line_says_so() {
-        let mut app = commented(1);
+        let mut app = only_on_lines(1);
         press(&mut app, KeyCode::Char('R'));
         assert!(pr_screen(&mut app).reply.is_none());
         assert!(
             status(&app).starts_with("No comment thread on this line"),
+            "{}",
+            status(&app)
+        );
+    }
+
+    #[test]
+    fn on_a_line_without_one_r_reaches_the_threads_not_on_a_line() {
+        let mut app = commented(1);
+        press(&mut app, KeyCode::Char('R'));
+        let to = replying_to(&mut app).unwrap();
+        assert_eq!(
+            (to.thread, to.author.as_str(), to.place.as_str()),
+            (4, "cy", "src/limits.rs, not on a line")
+        );
+        assert_eq!((to.index, to.of), (0, 1));
+    }
+
+    #[test]
+    fn on_a_hunks_header_too() {
+        let mut app = commented(0);
+        press(&mut app, KeyCode::Char('R'));
+        assert_eq!(replying_to(&mut app).unwrap().thread, 4);
+    }
+
+    #[test]
+    fn a_hunks_header_without_them_says_why() {
+        let mut app = only_on_lines(0);
+        press(&mut app, KeyCode::Char('R'));
+        assert!(pr_screen(&mut app).reply.is_none());
+        assert!(
+            status(&app).starts_with("Move to a line"),
+            "{}",
+            status(&app)
+        );
+    }
+
+    #[test]
+    fn threads_not_on_a_line_take_turns_and_stay_in_their_file() {
+        let mut pr = fixtures::with_comments(42);
+        let mut comments: Vec<_> = pr.threads.drain(..).flat_map(|t| t.comments).collect();
+        // On a line this diff doesn't show: listed at the top, as cy's is.
+        let mut dee = inline(
+            5,
+            None,
+            "dee",
+            "Still needed?",
+            "src/limits.rs",
+            Some((DiffSide::Right, 999)),
+        );
+        dee.created_at = hours_ago(1);
+        comments.push(dee);
+        // Another file's: never offered here.
+        comments.push(inline(6, None, "eve", "Huge.", "logo.png", None));
+        pr.threads = ReviewThread::group(comments);
+        let mut app = files_with(pr, 1);
+
+        press(&mut app, KeyCode::Char('R'));
+        let to = replying_to(&mut app).unwrap();
+        assert_eq!(
+            (to.thread, to.place.as_str(), to.index, to.of),
+            (5, "src/limits.rs:999", 0, 2),
+            "the newest first"
+        );
+        press(&mut app, KeyCode::Char('R'));
+        assert_eq!(replying_to(&mut app).unwrap().thread, 4);
+        press(&mut app, KeyCode::Char('R'));
+        assert_eq!(replying_to(&mut app).unwrap().thread, 5, "and round");
+    }
+
+    #[test]
+    fn a_file_without_a_diff_has_its_threads_reached() {
+        let mut pr = fixtures::with_comments(42);
+        let mut comments: Vec<_> = pr.threads.drain(..).flat_map(|t| t.comments).collect();
+        comments.push(inline(6, None, "eve", "Huge.", "logo.png", None));
+        pr.threads = ReviewThread::group(comments);
+        let mut app = files_with(pr, 0);
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('R'));
+        let to = replying_to(&mut app).unwrap();
+        assert_eq!(
+            (to.thread, to.place.as_str()),
+            (6, "logo.png, not on a line")
+        );
+    }
+
+    #[test]
+    fn a_file_without_a_diff_or_threads_says_why() {
+        let mut app = commented(0);
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('R'));
+        assert!(pr_screen(&mut app).reply.is_none());
+        assert!(
+            status(&app).starts_with("This file has no diff"),
             "{}",
             status(&app)
         );

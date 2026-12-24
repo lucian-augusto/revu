@@ -60,8 +60,8 @@ The first phase that writes to GitHub. One PR per step:
           same as what was sent; the window says what it found and you decide (`Ctrl+Y` it arrived,
           `Ctrl+S` send again, which looks once more first when it wasn't found)
 6. [x] reply to an existing thread: `R` on a line with a thread, posted at once (a review can't carry
-       replies to existing threads); `R` again in an empty reply picks the line's next thread; outdated
-       and whole-file threads later (#68)
+       replies to existing threads); `R` again in an empty reply picks the line's next thread; on a
+       line without one, `R` reaches the file's outdated and whole-file threads (#68)
 
 Decisions:
 - Drafts live in memory, per PR (saving them to disk can come later); not GitHub's pending reviews.
