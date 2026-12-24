@@ -9,12 +9,13 @@ pub mod view;
 use std::cell::{Cell, RefCell};
 
 use ratatui::text::Line;
-use revu_ai_assistant::domain::{AgentEvent, AgentSession, Ask, MAX_QUESTION_CHARS, Status};
+use revu_ai_assistant::domain::{AgentEvent, AgentSession, Ask, Entry, MAX_QUESTION_CHARS, Status};
 use revu_editor::Editor;
 use revu_kernel::{CommitSha, PullRequestRef};
 
-use super::app::{App, Screen};
+use super::app::{App, Screen, Status as Notice};
 use super::msg::Effect;
+use super::pull_request::PullRequestTab;
 use crate::context::review_context;
 
 /// One pull request's conversation with the assistant.
@@ -30,6 +31,9 @@ pub struct Conversation {
     /// The last turn stopped at the cap, and the reviewer hasn't said yet
     /// whether it goes on: Enter continues it, Esc leaves it there.
     pub offer_continue: bool,
+    /// A turn ended while its *Assistant* tab wasn't on screen, and it
+    /// hasn't been since.
+    pub unread: bool,
     /// The transcript laid out for the screen: how many entries and at
     /// which width, and the rows. Entries are only added, so the count
     /// says whether it's still current.
@@ -91,6 +95,77 @@ fn question_line() -> Editor {
         .with_max_chars(MAX_QUESTION_CHARS)
 }
 
+/// What the PR list and the tab's name show of a conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Working,
+    /// Stopped at the cap, waiting to be told whether to go on.
+    AtTheCap,
+    /// The last turn ended, unread.
+    Done,
+    /// The last turn failed, unread.
+    Failed,
+}
+
+/// What to show of the pull request's conversation, if anything.
+pub fn mark(app: &App, id: &PullRequestRef) -> Option<Mark> {
+    let conversation = app.conversations.get(id)?;
+    let session = &conversation.session;
+    if session.status() == Status::Working {
+        Some(Mark::Working)
+    } else if conversation.offer_continue && session.can_continue() {
+        Some(Mark::AtTheCap)
+    } else if conversation.unread {
+        Some(match session.transcript().last() {
+            Some(Entry::Failed(_)) => Mark::Failed,
+            _ => Mark::Done,
+        })
+    } else {
+        None
+    }
+}
+
+/// Whether the pull request's *Assistant* tab is on screen.
+fn looking_at(app: &App, id: &PullRequestRef) -> bool {
+    matches!(&app.screen, Screen::PullRequest(screen)
+        if screen.id == *id && screen.tab == PullRequestTab::Assistant)
+}
+
+/// The conversation on screen has been seen.
+pub fn seen(app: &mut App) {
+    if let Screen::PullRequest(screen) = &app.screen
+        && screen.tab == PullRequestTab::Assistant
+        && let Some(conversation) = app.conversations.get_mut(&screen.id)
+    {
+        conversation.unread = false;
+    }
+}
+
+/// A turn ended. Out of sight, it's marked unread and the status bar says
+/// how it ended, unless a question is waiting there for its answer.
+fn ended(app: &mut App, id: &PullRequestRef) {
+    if looking_at(app, id) {
+        return;
+    }
+    let Some(conversation) = app.conversations.get_mut(id) else {
+        return;
+    };
+    conversation.unread = true;
+    if app.armed.is_some() {
+        return;
+    }
+    app.status = Some(match conversation.session.transcript().last() {
+        Some(Entry::Capped { cap_usd }) => Notice::info(format!(
+            "The assistant stopped at the ${cap_usd:.2} cap on {id}: its Assistant tab asks \
+             whether to go on."
+        )),
+        Some(Entry::Failed(_)) => Notice::error(format!(
+            "The assistant's turn on {id} failed: its Assistant tab says why."
+        )),
+        _ => Notice::info(format!("The assistant finished on {id}.")),
+    });
+}
+
 /// How many pull requests the assistant is working on.
 pub fn working(app: &App) -> usize {
     app.conversations
@@ -137,7 +212,11 @@ pub fn on_event(app: &mut App, id: &PullRequestRef, turn: u64, event: AgentEvent
         if matches!(event, AgentEvent::Capped { .. }) {
             conversation.offer_continue = true;
         }
+        let was = conversation.session.status();
         conversation.session.apply(event);
+        if was == Status::Working && conversation.session.status() == Status::Idle {
+            ended(app, id);
+        }
     }
 }
 
@@ -146,7 +225,11 @@ pub fn on_end(app: &mut App, id: &PullRequestRef, turn: u64) {
     if let Some(conversation) = app.conversations.get_mut(id)
         && conversation.turn == turn
     {
+        let was = conversation.session.status();
         conversation.session.ended_unexpectedly();
+        if was == Status::Working {
+            ended(app, id);
+        }
     }
 }
 
@@ -320,6 +403,110 @@ mod tests {
         // Its last events go nowhere.
         event(&mut app, 1, AgentEvent::Text("late".into()));
         assert!(app.conversations.is_empty());
+    }
+
+    fn finished(app: &mut App, turn: u64) {
+        event(
+            app,
+            turn,
+            AgentEvent::Finished {
+                turns: None,
+                cost_usd: None,
+            },
+        );
+    }
+
+    fn status(app: &App) -> Option<(&str, bool)> {
+        app.status.as_ref().map(|s| (s.text.as_str(), s.is_error))
+    }
+
+    #[test]
+    fn a_turn_that_ends_out_of_sight_is_new_until_its_tab_is_shown() {
+        let mut app = app();
+        ask(&mut app, Ask::FullReview).unwrap();
+        assert_eq!(mark(&app, &id(1)), Some(Mark::Working));
+        press(&mut app, KeyCode::Char('q'));
+        finished(&mut app, 1);
+        assert_eq!(mark(&app, &id(1)), Some(Mark::Done));
+        assert_eq!(
+            status(&app),
+            Some(("The assistant finished on acme/api#1.", false))
+        );
+        // Back on the pull request, its Summary isn't the conversation.
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(mark(&app, &id(1)), Some(Mark::Done));
+        press(&mut app, KeyCode::Char('3'));
+        assert_eq!(mark(&app, &id(1)), None);
+    }
+
+    #[test]
+    fn a_turn_that_ends_in_sight_is_read() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('3'));
+        ask(&mut app, Ask::FullReview).unwrap();
+        finished(&mut app, 1);
+        assert_eq!(mark(&app, &id(1)), None);
+        assert_eq!(status(&app), None);
+    }
+
+    #[test]
+    fn another_pull_requests_assistant_tab_isnt_this_one() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('3'));
+        ask(&mut app, Ask::FullReview).unwrap();
+        // Another pull request's conversation on screen.
+        pr_screen(&mut app).id = id(2);
+        finished(&mut app, 1);
+        assert_eq!(mark(&app, &id(1)), Some(Mark::Done));
+        assert_eq!(
+            status(&app),
+            Some(("The assistant finished on acme/api#1.", false))
+        );
+    }
+
+    #[test]
+    fn the_cap_and_a_failure_say_where_to_look() {
+        let mut app = app();
+        ask(&mut app, Ask::FullReview).unwrap();
+        event(&mut app, 1, AgentEvent::Started(session("s-1")));
+        event(&mut app, 1, AgentEvent::Capped { cap_usd: 1.0 });
+        assert_eq!(mark(&app, &id(1)), Some(Mark::AtTheCap));
+        assert_eq!(
+            status(&app),
+            Some((
+                "The assistant stopped at the $1.00 cap on acme/api#1: its Assistant tab \
+                 asks whether to go on.",
+                false
+            ))
+        );
+        // Seen, it still waits at the cap.
+        press(&mut app, KeyCode::Char('3'));
+        assert_eq!(mark(&app, &id(1)), Some(Mark::AtTheCap));
+
+        press(&mut app, KeyCode::Char('1'));
+        ask(&mut app, Ask::FullReview).unwrap();
+        update(&mut app, Msg::AssistantEnded { id: id(1), turn: 2 });
+        assert_eq!(mark(&app, &id(1)), Some(Mark::Failed));
+        assert_eq!(
+            status(&app),
+            Some((
+                "The assistant's turn on acme/api#1 failed: its Assistant tab says why.",
+                true
+            ))
+        );
+    }
+
+    #[test]
+    fn a_question_on_the_status_bar_keeps_its_place() {
+        let mut app = app();
+        ask(&mut app, Ask::FullReview).unwrap();
+        press(&mut app, KeyCode::Char('q'));
+        press(&mut app, KeyCode::Char('q'));
+        let asking = app.status.clone();
+        assert!(app.armed.is_some(), "quitting asks while it works");
+        finished(&mut app, 1);
+        assert_eq!(app.status, asking);
+        assert_eq!(mark(&app, &id(1)), Some(Mark::Done));
     }
 
     #[test]

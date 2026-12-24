@@ -15,6 +15,12 @@ use super::{assistant, inbox, pull_request};
 pub(crate) const PAGE: isize = 10;
 
 pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
+    let effects = step(app, msg);
+    assistant::seen(app);
+    effects
+}
+
+fn step(app: &mut App, msg: Msg) -> Vec<Effect> {
     match msg {
         Msg::Tick => {
             app.spinner = app.spinner.wrapping_add(1);

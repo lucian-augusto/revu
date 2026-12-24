@@ -8,10 +8,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Tabs, Wrap};
 
 use super::{PullRequestScreen, PullRequestTab, files, summary};
-use revu_ai_assistant::domain::Status;
 
 use crate::tui::app::{App, LoadState};
-use crate::tui::assistant;
+use crate::tui::assistant::{self, Mark};
 use crate::tui::view::format::{plain, thousands};
 use crate::tui::view::{ACCENT, spinner};
 
@@ -61,13 +60,15 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, screen: &PullRequestScreen
     }
 }
 
-/// What the *Assistant* tab's name says of its conversation: working, or
-/// waiting at the cap.
+/// What the *Assistant* tab's name says of its conversation: working,
+/// waiting at the cap, or a turn that ended while another tab was shown.
 fn assistant_state(app: &App, screen: &PullRequestScreen) -> String {
-    match app.conversations.get(&screen.id) {
-        Some(c) if c.session.status() == Status::Working => format!(" {}", spinner(app)),
-        Some(c) if c.offer_continue && c.session.can_continue() => " (at the cap)".to_owned(),
-        _ => String::new(),
+    match assistant::mark(app, &screen.id) {
+        Some(Mark::Working) => format!(" {}", spinner(app)),
+        Some(Mark::AtTheCap) => " (at the cap)".to_owned(),
+        Some(Mark::Done) => " (new)".to_owned(),
+        Some(Mark::Failed) => " (failed)".to_owned(),
+        None => String::new(),
     }
 }
 

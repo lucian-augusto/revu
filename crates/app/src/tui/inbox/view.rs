@@ -4,6 +4,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState, Tabs, Wrap};
+use revu_kernel::PullRequestRef;
 use revu_pull_requests::domain::{
     CiStatus, InboxFilter, PullRequestSummary, RequiredCi, ReviewDecision, SortColumn,
 };
@@ -12,6 +13,7 @@ use unicode_width::UnicodeWidthStr;
 use super::InboxTab;
 use super::sort_menu::arrow;
 use crate::tui::app::{App, LoadState};
+use crate::tui::assistant::{self, Mark};
 use crate::tui::search::{self, Needle, Search, marked};
 use crate::tui::view::format::{self, plain};
 use crate::tui::view::{ACCENT, spinner};
@@ -149,18 +151,24 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
 
     let now = Timestamp::now();
     let needle = app.inbox.needle();
+    // The assistant's column, once it has been asked anything.
+    let assistant = !app.conversations.is_empty();
     // The selected row's style is its own, not the table's highlight: the
     // table paints that over the cells, which would hide what a search
     // marked there.
     let rows = tab.shown().enumerate().map(|(i, pr)| {
-        let row = row(pr, now, needle.as_ref());
+        let mut row = row(pr, now, needle.as_ref());
+        if assistant {
+            row.insert(1, assistant_cell(app, &pr.id));
+        }
+        let row = Row::new(row);
         if i == tab.selected {
             row.style(Style::new().bg(Color::DarkGray).bold())
         } else {
             row
         }
     });
-    let widths = [
+    let mut widths = vec![
         Constraint::Max(28),
         Constraint::Min(24),
         Constraint::Max(16),
@@ -169,6 +177,9 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
         Constraint::Length(12),
         Constraint::Length(5),
     ];
+    if assistant {
+        widths.insert(1, Constraint::Length(2));
+    }
     let sort = app.inbox.sort;
     let title = |column: SortColumn| {
         if column == sort.column {
@@ -177,7 +188,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
             column.label().to_string()
         }
     };
-    let header = Row::new([
+    let mut header = vec![
         title(SortColumn::PullRequest),
         title(SortColumn::Title),
         title(SortColumn::Author),
@@ -185,8 +196,11 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
         title(SortColumn::Ci),
         title(SortColumn::Review),
         title(SortColumn::Age),
-    ])
-    .style(Style::new().dark_gray().add_modifier(Modifier::BOLD));
+    ];
+    if assistant {
+        header.insert(1, "AI".to_owned());
+    }
+    let header = Row::new(header).style(Style::new().dark_gray().add_modifier(Modifier::BOLD));
     let table = Table::new(rows, widths)
         .header(header)
         .block(block)
@@ -247,7 +261,7 @@ fn empty_message(tab: &InboxTab, app: &App) -> Line<'static> {
     }
 }
 
-fn row(pr: &PullRequestSummary, now: Timestamp, needle: Option<&Needle>) -> Row<'static> {
+fn row(pr: &PullRequestSummary, now: Timestamp, needle: Option<&Needle>) -> Vec<Cell<'static>> {
     let id = Cell::from(marked(pr.id.to_string(), needle, Style::new().fg(ACCENT)));
     let title = if pr.is_draft {
         let mut line = marked(plain(&pr.title), needle, Style::new().dark_gray());
@@ -261,7 +275,7 @@ fn row(pr: &PullRequestSummary, now: Timestamp, needle: Option<&Needle>) -> Row<
         Span::raw(" "),
         Span::raw(format!("−{}", pr.deletions)).red(),
     ]));
-    Row::new([
+    vec![
         id,
         title,
         Cell::from(marked(plain(&pr.author), needle, Style::new())),
@@ -269,7 +283,19 @@ fn row(pr: &PullRequestSummary, now: Timestamp, needle: Option<&Needle>) -> Row<
         ci_cell(pr.required_ci, pr.ci),
         review_cell(pr.review_decision),
         Cell::from(format::age(pr.updated_at, now)).style(Style::new().dark_gray()),
-    ])
+    ]
+}
+
+/// The assistant's state on the pull request: working, waiting at the
+/// cap, or a turn that ended out of sight, unread.
+fn assistant_cell(app: &App, id: &PullRequestRef) -> Cell<'static> {
+    match assistant::mark(app, id) {
+        Some(Mark::Working) => Cell::from(spinner(app)).fg(ACCENT),
+        Some(Mark::AtTheCap) => Cell::from("■").yellow(),
+        Some(Mark::Done) => Cell::from("●").fg(ACCENT),
+        Some(Mark::Failed) => Cell::from("✗").red(),
+        None => Cell::from(""),
+    }
 }
 
 /// The required checks, which the CI sort uses. Where the repository
@@ -325,6 +351,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("s", "sort by a column, or reverse it"),
     ("s, then Ctrl+S", "save the sort as your default"),
     ("o", "open a pull request by name or link"),
+    ("AI ⠋ ■ ● ✗", "working, at the cap, new, failed"),
     ("O", "open the selected one on GitHub"),
     ("r", "refresh this filter"),
     ("?", "this help"),
@@ -576,6 +603,52 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(110, 12)).unwrap();
         terminal.draw(|frame| draw(frame, app)).unwrap();
         terminal.backend().buffer().clone()
+    }
+
+    #[test]
+    fn the_ai_column_comes_with_the_first_question_and_shows_its_state() {
+        use crossterm::event::KeyCode;
+        use revu_ai_assistant::domain::{AgentEvent, Ask};
+
+        use crate::tui::assistant;
+        use crate::tui::fixtures::{id, loaded, loaded_inbox_with, press};
+
+        let mut app = loaded_inbox_with(1);
+        assert!(!render(&app).contains(" AI "), "{}", render(&app));
+        press(&mut app, KeyCode::Enter);
+        loaded(&mut app, 1, Ok(1));
+        assistant::ask(&mut app, Ask::FullReview).unwrap();
+        press(&mut app, KeyCode::Char('q'));
+
+        // The row's mark sits between its name and its title.
+        let row = |app: &App| {
+            render(app)
+                .lines()
+                .find(|l| l.contains("acme/api#1"))
+                .unwrap()
+                .split("acme/api#1")
+                .nth(1)
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .to_owned()
+        };
+        assert!(render(&app).contains(" AI "), "{}", render(&app));
+        assert_eq!(row(&app), crate::tui::view::spinner(&app));
+        let ended = AgentEvent::Finished {
+            turns: None,
+            cost_usd: None,
+        };
+        update(
+            &mut app,
+            Msg::Assistant {
+                id: id(1),
+                turn: 1,
+                event: ended,
+            },
+        );
+        assert_eq!(row(&app), "●");
     }
 
     #[test]

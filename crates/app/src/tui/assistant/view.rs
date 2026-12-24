@@ -398,6 +398,31 @@ mod tests {
     }
 
     #[test]
+    fn the_tab_name_says_what_ended_on_another_tab() {
+        let mut app = app();
+        ask(&mut app, Ask::FullReview).unwrap();
+        press(&mut app, KeyCode::Char('1'));
+        event(&mut app, AgentEvent::Failed("no network".into()));
+        let shown = screen(&app);
+        assert!(shown.contains("3 Assistant (failed)"), "{shown}");
+
+        press(&mut app, KeyCode::Char('3'));
+        ask(&mut app, Ask::FullReview).unwrap();
+        press(&mut app, KeyCode::Char('2'));
+        event(
+            &mut app,
+            AgentEvent::Finished {
+                turns: None,
+                cost_usd: None,
+            },
+        );
+        let shown = screen(&app);
+        assert!(shown.contains("3 Assistant (new)"), "{shown}");
+        press(&mut app, KeyCode::Char('3'));
+        assert!(!screen(&app).contains("(new)"));
+    }
+
+    #[test]
     fn a_pull_request_that_changed_since_is_pointed_out() {
         let mut app = app();
         ask(&mut app, Ask::FullReview).unwrap();
