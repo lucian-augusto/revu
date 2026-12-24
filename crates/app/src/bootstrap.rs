@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use anyhow::Context;
 
-use crate::config::{Assistant, Config};
+use crate::config::{Assistant, Config, CostCap};
 use revu_ai_assistant::adapter::claude_code::{ClaudeCode, Limits};
 use revu_ai_assistant::application::AssistantService;
 use revu_ai_assistant::port::inbound::AssistReview;
@@ -27,6 +27,8 @@ pub struct Services {
     /// The AI assistant. Nothing runs until a turn is asked for; dropping
     /// the last handle, when revu exits, removes its conversations.
     pub assistant: Arc<dyn AssistReview>,
+    /// The assistant's spending cap per turn, for the screen to say.
+    pub cost_cap: CostCap,
 }
 
 impl fmt::Debug for Services {
@@ -72,6 +74,7 @@ pub fn wire_with(github: GithubClient, config: Config) -> Services {
         pull_request,
         review,
         assistant,
+        cost_cap: config.assistant.max_cost_per_turn,
     }
 }
 

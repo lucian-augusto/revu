@@ -1,8 +1,16 @@
 //! The AI assistant's conversations, one per pull request, kept while revu
 //! runs: starting a turn, taking its events, stopping it, and closing a
-//! conversation. The *Assistant* tab draws them and calls these.
+//! conversation. The *Assistant* tab (`keys`, `view`) shows them and calls
+//! these.
 
-use revu_ai_assistant::domain::{AgentEvent, AgentSession, Ask, Status};
+pub mod keys;
+pub mod view;
+
+use std::cell::{Cell, RefCell};
+
+use ratatui::text::Line;
+use revu_ai_assistant::domain::{AgentEvent, AgentSession, Ask, MAX_QUESTION_CHARS, Status};
+use revu_editor::Editor;
 use revu_kernel::{CommitSha, PullRequestRef};
 
 use super::app::{App, Screen};
@@ -19,6 +27,68 @@ pub struct Conversation {
     /// The head commit the assistant last saw: a later one means the pull
     /// request changed since.
     pub seen_head: Option<CommitSha>,
+    /// The last turn stopped at the cap, and the reviewer hasn't said yet
+    /// whether it goes on: Enter continues it, Esc leaves it there.
+    pub offer_continue: bool,
+    /// The transcript laid out for the screen: how many entries and at
+    /// which width, and the rows. Entries are only added, so the count
+    /// says whether it's still current.
+    pub rows: RefCell<Option<(usize, u16, Vec<Line<'static>>)>>,
+}
+
+/// The *Assistant* tab of one pull request screen: the question line, and
+/// where the transcript is scrolled.
+#[derive(Debug)]
+pub struct AssistantTab {
+    /// The question being written; kept when the line is left.
+    pub line: Editor,
+    /// The question line takes the keys.
+    pub typing: bool,
+    /// First row shown, unless `follow`.
+    pub scroll: usize,
+    /// Show the end, as the transcript grows.
+    pub follow: bool,
+    /// How far the transcript can scroll, set by the view each time it
+    /// draws.
+    pub max_scroll: Cell<usize>,
+}
+
+impl Default for AssistantTab {
+    fn default() -> Self {
+        Self {
+            line: question_line(),
+            typing: false,
+            scroll: 0,
+            follow: true,
+            max_scroll: Cell::new(0),
+        }
+    }
+}
+
+impl AssistantTab {
+    pub fn scroll_by(&mut self, delta: isize) {
+        let max = self.max_scroll.get();
+        let from = if self.follow { max } else { self.scroll };
+        self.scroll = from.saturating_add_signed(delta).min(max);
+        self.follow = self.scroll == max;
+    }
+
+    pub fn scroll_to_top(&mut self) {
+        self.scroll = 0;
+        self.follow = self.max_scroll.get() == 0;
+    }
+
+    pub fn scroll_to_end(&mut self) {
+        self.follow = true;
+    }
+}
+
+/// An empty question line: hidden characters shown as tokens, and no
+/// longer than a question may be.
+fn question_line() -> Editor {
+    Editor::new()
+        .with_invisible(revu_kernel::text::is_hidden)
+        .with_max_chars(MAX_QUESTION_CHARS)
 }
 
 /// How many pull requests the assistant is working on.
@@ -31,10 +101,6 @@ pub fn working(app: &App) -> usize {
 
 /// Start a turn asking `ask` about the pull request on screen; why not, in
 /// words, when it can't.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the Assistant tab (step 4c, part 4) asks")
-)]
 pub fn ask(app: &mut App, ask: Ask) -> Result<Effect, String> {
     let Screen::PullRequest(screen) = &app.screen else {
         return Err("Open a pull request first.".into());
@@ -49,6 +115,7 @@ pub fn ask(app: &mut App, ask: Ask) -> Result<Effect, String> {
         .begin(&ask)
         .map_err(|error| error.to_string())?;
     conversation.turn += 1;
+    conversation.offer_continue = false;
     // A first turn and a full review bring the pull request as it is now.
     if resume.is_none() || ask == Ask::FullReview {
         conversation.seen_head = Some(pull_request.details.head_sha.clone());
@@ -67,6 +134,9 @@ pub fn on_event(app: &mut App, id: &PullRequestRef, turn: u64, event: AgentEvent
     if let Some(conversation) = app.conversations.get_mut(id)
         && conversation.turn == turn
     {
+        if matches!(event, AgentEvent::Capped { .. }) {
+            conversation.offer_continue = true;
+        }
         conversation.session.apply(event);
     }
 }
@@ -81,10 +151,6 @@ pub fn on_end(app: &mut App, id: &PullRequestRef, turn: u64) {
 }
 
 /// Stop the pull request's running turn, if it has one.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the Assistant tab (step 4c, part 4) stops turns")
-)]
 pub fn stop(app: &mut App, id: &PullRequestRef) -> Vec<Effect> {
     match app.conversations.get_mut(id) {
         Some(conversation) if conversation.session.status() == Status::Working => {
@@ -97,10 +163,6 @@ pub fn stop(app: &mut App, id: &PullRequestRef) -> Vec<Effect> {
 
 /// Close the pull request's conversation, stopping its turn: what was kept
 /// of it goes, on disk included.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the Assistant tab (step 4c, part 4) closes them")
-)]
 pub fn close(app: &mut App, id: &PullRequestRef) -> Vec<Effect> {
     let Some(conversation) = app.conversations.remove(id) else {
         return Vec::new();

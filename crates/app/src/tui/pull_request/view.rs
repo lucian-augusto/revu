@@ -8,7 +8,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Tabs, Wrap};
 
 use super::{PullRequestScreen, PullRequestTab, files, summary};
+use revu_ai_assistant::domain::Status;
+
 use crate::tui::app::{App, LoadState};
+use crate::tui::assistant;
 use crate::tui::view::format::{plain, thousands};
 use crate::tui::view::{ACCENT, spinner};
 
@@ -21,11 +24,18 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, screen: &PullRequestScreen
     .areas(area);
     draw_header(frame, header, screen);
     let draft = app.drafts.get(&screen.id);
-    draw_tabs(frame, tabs, screen, draft.map_or(0, |d| d.comments().len()));
+    draw_tabs(
+        frame,
+        tabs,
+        screen,
+        draft.map_or(0, |d| d.comments().len()),
+        &assistant_state(app, screen),
+    );
 
     let name = match screen.tab {
         PullRequestTab::Summary => "Summary",
         PullRequestTab::Files => "Files",
+        PullRequestTab::Assistant => "Assistant",
     };
     let refreshing = match (&screen.load, &screen.pull_request) {
         (LoadState::Loading, Some(_)) => Some(format!("{} refreshing", spinner(app))),
@@ -47,13 +57,31 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, screen: &PullRequestScreen
     match screen.tab {
         PullRequestTab::Summary => summary::draw_summary(frame, body, block, screen, pr),
         PullRequestTab::Files => files::draw(frame, body, screen, pr, refreshing, draft),
+        PullRequestTab::Assistant => assistant::view::draw(frame, body, block, app, screen, pr),
     }
 }
 
-fn draw_tabs(frame: &mut Frame, area: Rect, screen: &PullRequestScreen, drafts: usize) {
+/// What the *Assistant* tab's name says of its conversation: working, or
+/// waiting at the cap.
+fn assistant_state(app: &App, screen: &PullRequestScreen) -> String {
+    match app.conversations.get(&screen.id) {
+        Some(c) if c.session.status() == Status::Working => format!(" {}", spinner(app)),
+        Some(c) if c.offer_continue && c.session.can_continue() => " (at the cap)".to_owned(),
+        _ => String::new(),
+    }
+}
+
+fn draw_tabs(
+    frame: &mut Frame,
+    area: Rect,
+    screen: &PullRequestScreen,
+    drafts: usize,
+    assistant: &str,
+) {
     let selected = match screen.tab {
         PullRequestTab::Summary => 0,
         PullRequestTab::Files => 1,
+        PullRequestTab::Assistant => 2,
     };
     let files = screen.pull_request.as_ref().map_or(String::new(), |pr| {
         // "+" when GitHub has files this list doesn't.
@@ -65,11 +93,15 @@ fn draw_tabs(frame: &mut Frame, area: Rect, screen: &PullRequestScreen, drafts: 
         };
         format!(" ({}{more}{drafts})", thousands(pr.files.len()))
     });
-    let tabs = Tabs::new(["1 Summary".to_owned(), format!("2 Files{files}")])
-        .select(selected)
-        .style(Style::new().dark_gray())
-        .highlight_style(Style::new().fg(ACCENT).bold().underlined())
-        .divider("·");
+    let tabs = Tabs::new([
+        "1 Summary".to_owned(),
+        format!("2 Files{files}"),
+        format!("3 Assistant{assistant}"),
+    ])
+    .select(selected)
+    .style(Style::new().dark_gray())
+    .highlight_style(Style::new().fg(ACCENT).bold().underlined())
+    .divider("·");
     frame.render_widget(tabs, area);
 }
 
@@ -129,7 +161,7 @@ pub const FILES_HINTS: &[(&str, &str)] = &[
     ("R", "reply"),
     ("h", "comments"),
     ("/", "search"),
-    ("Tab", "summary"),
+    ("Tab", "assistant"),
     ("?", "help"),
     ("q", "back"),
 ];
@@ -141,7 +173,7 @@ pub const SUMMARY_HELP: &[(&str, &str)] = &[
     ("g / G", "top / bottom"),
     ("/", "find in the Summary; Enter keeps it"),
     ("n / N", "next / previous match, once kept"),
-    ("Tab, 1 2", "switch tabs"),
+    ("Tab, 1 2 3", "switch tabs"),
     ("C", "comment (or reopen the kept one)"),
     ("a", "review: approve"),
     ("x", "review: request changes"),
@@ -168,7 +200,7 @@ pub const FILES_HELP: &[(&str, &str)] = &[
     ("D", "delete all your drafts here"),
     ("R", "reply to a thread on this line"),
     ("h", "show or hide others' comments"),
-    ("Tab, 1 2", "switch tabs"),
+    ("Tab, 1 2 3", "switch tabs"),
     ("C", "comment (or reopen the kept one)"),
     ("a", "review: approve"),
     ("x", "review: request changes"),
@@ -177,6 +209,48 @@ pub const FILES_HELP: &[(&str, &str)] = &[
     ("r", "refresh"),
     ("?", "this help"),
     ("q, Esc", "back (Esc clears a search first)"),
+    ("Ctrl+C", "quit"),
+];
+
+/// The *Assistant* tab's keys in the status bar.
+pub const ASSISTANT_HINTS: &[(&str, &str)] = &[
+    ("Enter", "ask"),
+    ("j/k", "scroll"),
+    ("Esc Esc", "stop"),
+    ("N", "new conversation"),
+    ("Tab", "summary"),
+    ("?", "help"),
+    ("q", "back"),
+];
+
+/// The keys in the status bar while writing a question.
+pub const ASSISTANT_TYPING_HINTS: &[(&str, &str)] = &[
+    (
+        "Enter",
+        "send (nothing typed: review the whole pull request)",
+    ),
+    ("Esc", "leave the line, keeping the text"),
+];
+
+/// Every key of the *Assistant* tab, for the help popup.
+pub const ASSISTANT_HELP: &[(&str, &str)] = &[
+    ("Enter, i", "write a question"),
+    ("Enter (writing)", "send it; empty: review it all"),
+    ("Esc (writing)", "leave the line, keeping the text"),
+    ("Enter (at the cap)", "let the turn go on"),
+    ("Esc (at the cap)", "leave it there"),
+    ("Esc, Esc", "stop the assistant"),
+    ("N, N", "new conversation (deletes this one)"),
+    ("j / k, ↓ / ↑", "scroll"),
+    ("PgDn / PgUp, Space", "scroll a page"),
+    ("g / G", "top / bottom, following it"),
+    ("Tab, 1 2 3", "switch tabs"),
+    ("C", "comment (or reopen the kept one)"),
+    ("a / x / s", "review: approve / changes / comment"),
+    ("O", "open the pull request on GitHub"),
+    ("r", "refresh"),
+    ("?", "this help"),
+    ("q, Esc", "back (the assistant keeps working)"),
     ("Ctrl+C", "quit"),
 ];
 

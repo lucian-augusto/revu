@@ -10,6 +10,7 @@ use super::assistant::Conversation;
 use super::inbox::Inbox;
 use super::msg::Effect;
 use super::pull_request::PullRequestScreen;
+use crate::config::CostCap;
 
 /// The whole UI state.
 #[derive(Debug)]
@@ -29,9 +30,11 @@ pub struct App {
     /// runs, so leaving a pull request keeps its conversation, and a turn
     /// goes on while another pull request is shown.
     pub conversations: HashMap<PullRequestRef, Conversation>,
-    /// A question about losing an unsent comment or a draft: the same key
+    /// A question before losing or stopping something: the same key
     /// again goes ahead, any other key takes it back.
     pub armed: Option<Confirm>,
+    /// The assistant's spending cap per turn, as the config sets it.
+    pub cost_cap: CostCap,
 }
 
 /// What a key asked to confirm.
@@ -43,6 +46,10 @@ pub enum Confirm {
     QuitFromList,
     /// q or Esc: leave the pull request.
     Leave,
+    /// Esc on the *Assistant* tab while it works: stop the turn.
+    StopTurn,
+    /// N on the *Assistant* tab: start a new conversation.
+    NewConversation,
     /// d: delete the draft on the cursor's line.
     DeleteDraft,
     /// D: delete every draft of the pull request.
@@ -69,12 +76,19 @@ impl App {
             drafts: HashMap::new(),
             conversations: HashMap::new(),
             armed: None,
+            cost_cap: CostCap::DEFAULT,
         }
     }
 
     /// The PR list sorted by `sort` until the user picks another.
     pub fn with_sort(mut self, sort: InboxSort) -> Self {
         self.inbox.sort = sort;
+        self
+    }
+
+    /// The assistant's cap per turn, to say it on screen.
+    pub fn with_cost_cap(mut self, cost_cap: CostCap) -> Self {
+        self.cost_cap = cost_cap;
         self
     }
 

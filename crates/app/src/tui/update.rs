@@ -46,6 +46,8 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                 && screen.is_typing_summary_search()
             {
                 screen.paste_in_summary_search(&text);
+            } else if assistant::keys::is_typing(app) {
+                assistant::keys::paste(app, &text);
             }
             Vec::new()
         }
@@ -248,9 +250,18 @@ fn on_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             return Vec::new();
         }
     }
+    // Before `?` and `q`: on the question line they're text.
+    if assistant::keys::is_typing(app) {
+        return assistant::keys::on_typing_key(app, key);
+    }
     if key.code == KeyCode::Char('?') {
         app.show_help = true;
         return Vec::new();
+    }
+    if matches!(&app.screen, Screen::PullRequest(screen) if screen.tab == PullRequestTab::Assistant)
+        && let Some(effects) = assistant::keys::on_key(app, key, armed)
+    {
+        return effects;
     }
     match &mut app.screen {
         Screen::Inbox => match (key.code, app.unsent()) {

@@ -94,7 +94,9 @@ impl Session {
         sort: InboxSort,
     ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        let mut app = App::with_filters(services.inbox.filters()).with_sort(sort);
+        let mut app = App::with_filters(services.inbox.filters())
+            .with_sort(sort)
+            .with_cost_cap(services.cost_cap);
         let runner = EffectRunner::new(services, tx);
         if let Some((id, url)) = pull_request {
             runner.run_all(app.open(id, url));
