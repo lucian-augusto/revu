@@ -9,7 +9,7 @@ use super::app::{App, Confirm, Screen, Status};
 use super::compose::{Compose, Next, Purpose};
 use super::msg::{Effect, Msg};
 use super::pull_request::{PullRequestTab, drafts, reply, review};
-use super::{inbox, pull_request};
+use super::{assistant, inbox, pull_request};
 
 /// Rows a page key moves in lists and the Summary.
 pub(crate) const PAGE: isize = 10;
@@ -102,6 +102,14 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
         Msg::CatchUpList { round } => {
             let shown = matches!(app.screen, Screen::Inbox);
             app.inbox.catch_up(round, shown)
+        }
+        Msg::Assistant { id, turn, event } => {
+            assistant::on_event(app, &id, turn, event);
+            Vec::new()
+        }
+        Msg::AssistantEnded { id, turn } => {
+            assistant::on_end(app, &id, turn);
+            Vec::new()
         }
     }
 }
