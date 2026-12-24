@@ -2,6 +2,7 @@
 //! lock-down can be read in one place and tested.
 
 use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
 
 use crate::domain::SessionId;
 
@@ -120,6 +121,22 @@ pub fn env(parent: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
     env
 }
 
+/// Where a `claude` started with `env` keeps its data, sessions included:
+/// `CLAUDE_CONFIG_DIR`, else `.claude` in the home folder. Only an absolute
+/// path counts: `claude` runs in its working directory, where a relative
+/// one would point.
+pub fn config_dir(env: &[(OsString, OsString)]) -> Option<PathBuf> {
+    let get = |name: &str| {
+        env.iter()
+            .find(|(key, _)| same_name(name, key))
+            .map(|(_, value)| PathBuf::from(value))
+            .filter(|path| path.is_absolute())
+    };
+    get("CLAUDE_CONFIG_DIR").or_else(|| {
+        get(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|home| home.join(".claude"))
+    })
+}
+
 /// Whether `name` is the variable `kept`. Windows ignores case in names
 /// (its search path is usually stored as `Path`); other systems don't.
 fn same_name(kept: &str, name: &OsStr) -> bool {
@@ -231,6 +248,35 @@ mod tests {
                 "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
             ]
         );
+    }
+
+    #[test]
+    fn claudes_config_folder_is_where_its_environment_says() {
+        let env = |pairs: &[(&str, &str)]| -> Vec<(OsString, OsString)> {
+            pairs.iter().map(|(k, v)| (k.into(), v.into())).collect()
+        };
+        let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let root = if cfg!(windows) { r"C:\me" } else { "/home/me" };
+        let other = if cfg!(windows) {
+            r"D:\claude"
+        } else {
+            "/srv/claude"
+        };
+        assert_eq!(
+            config_dir(&env(&[(home, root)])),
+            Some(PathBuf::from(root).join(".claude"))
+        );
+        assert_eq!(
+            config_dir(&env(&[(home, root), ("CLAUDE_CONFIG_DIR", other)])),
+            Some(PathBuf::from(other))
+        );
+        // Empty or relative: not where claude would look from its folder.
+        assert_eq!(
+            config_dir(&env(&[(home, root), ("CLAUDE_CONFIG_DIR", "")])),
+            Some(PathBuf::from(root).join(".claude"))
+        );
+        assert_eq!(config_dir(&env(&[(home, "me")])), None);
+        assert_eq!(config_dir(&[]), None);
     }
 
     #[test]

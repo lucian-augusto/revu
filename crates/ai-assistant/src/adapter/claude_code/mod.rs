@@ -7,7 +7,8 @@
 //!   fetch pages, write files or read outside its working directory, and
 //!   nothing it asks for is approved;
 //! - a fresh private working directory holding only what revu wrote
-//!   (`workdir.rs`);
+//!   (`workdir.rs`), removed with Claude Code's copy of the conversation
+//!   when the session is closed or revu exits;
 //! - an environment with nothing but what `claude` needs to run and sign
 //!   in: no GitHub token;
 //! - limits on spending (`--max-budget-usd`), time and tool uses, and the
@@ -27,13 +28,13 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tempfile::TempDir;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{OnceCell, mpsc};
 use tokio::time::{Instant, sleep_until, timeout};
 
 use self::events::Line;
+use self::workdir::SessionDir;
 use crate::domain::{AgentEvent, AgentTurn, AssistError, SessionId};
 use crate::port::outbound::ReviewAgent;
 
@@ -83,8 +84,9 @@ struct Inner {
     /// Set once `claude` passed the check: it has every option revu needs.
     checked: OnceCell<()>,
     /// Each session's working directory: a follow-up runs where its
-    /// session began, as `claude --resume` looks for it there.
-    sessions: Mutex<HashMap<String, Arc<TempDir>>>,
+    /// session began, as `claude --resume` looks for it there. Removing a
+    /// session lets its folder go once no turn holds it.
+    sessions: Mutex<HashMap<String, Arc<SessionDir>>>,
 }
 
 impl std::fmt::Debug for ClaudeCode {
@@ -138,15 +140,26 @@ impl ReviewAgent for ClaudeCode {
                     AssistError::Start("that conversation is gone: start a new one.".into())
                 })?,
             None => Arc::new(
-                workdir::create()
+                SessionDir::create(self.inner.claude_config().as_deref())
                     .map_err(|e| AssistError::Start(format!("no working folder: {e}")))?,
             ),
         };
-        workdir::write(dir.path(), &turn.prompt.files)
-            .map_err(|e| AssistError::Start(format!("couldn't write the diffs: {e}")))?;
+        if let Some(files) = &turn.prompt.files {
+            workdir::replace(dir.path(), files)
+                .map_err(|e| AssistError::Start(format!("couldn't write the diffs: {e}")))?;
+        }
         let (tx, rx) = mpsc::channel(64);
         runtime.spawn(Arc::clone(&self.inner).turn(turn, dir, tx));
         Ok(rx)
+    }
+
+    fn close(&self, session: &SessionId) {
+        // Marked under the lock, so a turn's start report can't list it
+        // again in between.
+        let mut sessions = self.inner.sessions.lock().expect("not poisoned");
+        if let Some(dir) = sessions.remove(session.as_str()) {
+            dir.close();
+        }
     }
 }
 
@@ -162,6 +175,11 @@ enum Stop {
 }
 
 impl Inner {
+    /// Where `claude` keeps its data, as it will see its environment.
+    fn claude_config(&self) -> Option<PathBuf> {
+        command::config_dir(&command::env(&self.parent_env))
+    }
+
     fn name(&self) -> String {
         self.program
             .file_name()
@@ -187,13 +205,16 @@ impl Inner {
     async fn turn(
         self: Arc<Self>,
         turn: AgentTurn,
-        dir: Arc<TempDir>,
+        dir: Arc<SessionDir>,
         tx: mpsc::Sender<AgentEvent>,
     ) {
         let result = match self.check(dir.path()).await {
             Ok(()) => self.run_claude(&turn, &dir, &tx).await,
             Err(e) => Stop::Failed(e.to_string()),
         };
+        // `claude` is gone: let the folder go before the last word, so a
+        // closed session is removed by the time the caller hears the end.
+        drop(dir);
         let last = match result {
             Stop::Cancelled => return,
             Stop::Failed(why) => AgentEvent::Failed(why),
@@ -282,7 +303,7 @@ impl Inner {
     async fn run_claude(
         &self,
         turn: &AgentTurn,
-        dir: &Arc<TempDir>,
+        dir: &Arc<SessionDir>,
         tx: &mpsc::Sender<AgentEvent>,
     ) -> Stop {
         let mut command = self.command(dir.path());
@@ -331,7 +352,7 @@ impl Inner {
         child: &mut Child,
         stdout: impl AsyncBufRead + Unpin,
         stderr: Option<tokio::task::JoinHandle<String>>,
-        dir: &Arc<TempDir>,
+        dir: &Arc<SessionDir>,
         tx: &mpsc::Sender<AgentEvent>,
     ) -> Stop {
         match self.read(stdout, dir, tx).await {
@@ -374,7 +395,7 @@ impl Inner {
     async fn read(
         &self,
         mut stdout: impl AsyncBufRead + Unpin,
-        dir: &Arc<TempDir>,
+        dir: &Arc<SessionDir>,
         tx: &mpsc::Sender<AgentEvent>,
     ) -> Option<Stop> {
         let mut tool_uses = 0;
@@ -390,7 +411,10 @@ impl Inner {
                     Ok(event) => event,
                     Err(stop) => return Some(stop),
                 };
-                if matches!(event, AgentEvent::Finished { .. } | AgentEvent::Failed(_)) {
+                if matches!(
+                    event,
+                    AgentEvent::Finished { .. } | AgentEvent::Capped { .. } | AgentEvent::Failed(_)
+                ) {
                     return Some(Stop::Finished(event));
                 }
                 if tx.send(event).await.is_err() {
@@ -406,7 +430,7 @@ impl Inner {
     fn event(
         &self,
         line: Line,
-        dir: &Arc<TempDir>,
+        dir: &Arc<SessionDir>,
         tool_uses: &mut usize,
         started: &mut bool,
     ) -> Result<AgentEvent, Stop> {
@@ -457,10 +481,15 @@ impl Inner {
                         )
                     })?;
                 *started = true;
-                self.sessions
-                    .lock()
-                    .expect("not poisoned")
-                    .insert(id.as_str().to_owned(), Arc::clone(dir));
+                // One id per folder, the latest: should a resumed session
+                // come back under a new id, closing that one frees it.
+                // A session closed while this turn ran stays closed: its
+                // folder goes when the turn ends.
+                let mut sessions = self.sessions.lock().expect("not poisoned");
+                sessions.retain(|_, held| !Arc::ptr_eq(held, dir));
+                if !dir.is_closed() {
+                    sessions.insert(id.as_str().to_owned(), Arc::clone(dir));
+                }
                 Ok(AgentEvent::Started(id))
             }
             Line::Text(text) => Ok(AgentEvent::Text(text)),
@@ -487,12 +516,12 @@ impl Inner {
                 message,
             } => Ok(if subtype == "success" && !is_error {
                 AgentEvent::Finished { turns, cost_usd }
+            } else if subtype == "error_max_budget_usd" {
+                AgentEvent::Capped {
+                    cap_usd: self.limits.max_budget_usd,
+                }
             } else {
                 AgentEvent::Failed(match subtype.as_str() {
-                    "error_max_budget_usd" => format!(
-                        "It stopped at the spending limit (${:.2}).",
-                        self.limits.max_budget_usd
-                    ),
                     "error_max_turns" => "It stopped: it took too many turns.".to_owned(),
                     _ => {
                         let why = message.unwrap_or(subtype);
