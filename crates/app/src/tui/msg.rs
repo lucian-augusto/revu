@@ -1,7 +1,8 @@
 use crossterm::event::KeyEvent;
 use revu_kernel::{LineAnchor, PullRequestRef, WebUrl};
 use revu_pull_requests::domain::{
-    InboxFilter, InboxPage, InboxSort, PullRequest, RequiredCiReport,
+    ChangeError, ChangeOptions, DraftChange, InboxFilter, InboxPage, InboxSort, PullRequest,
+    RequiredCiReport,
 };
 use revu_review::domain::{CommentText, PostError, ReviewSubmission, Seen, Verdict};
 
@@ -42,6 +43,17 @@ pub enum Msg {
     },
     /// The PR list's sort was saved as the default: the file written, or
     /// why it wasn't.
+    /// What GitHub says about a pull request before a draft-state change.
+    ChangeOptionsLoaded {
+        id: PullRequestRef,
+        result: Result<Box<ChangeOptions>, String>,
+    },
+    /// The answer to a draft-state change: `to_draft` is the state it asked for.
+    DraftSet {
+        id: PullRequestRef,
+        to_draft: bool,
+        result: Result<(), ChangeError>,
+    },
     SortSaved(Result<String, String>),
     EffectFailed(String),
     /// The reminder [`Effect::CatchUpList`] asked for.
@@ -84,6 +96,10 @@ pub enum Effect {
         /// After a look found nothing: look again before posting.
         recheck: Option<Seen>,
     },
+    /// Read what GitHub says about a pull request, before a draft-state change.
+    LoadChangeOptions(PullRequestRef),
+    /// Mark a pull request ready for review, or a draft again, once.
+    SetDraft(DraftChange),
     /// Send a review, once.
     SubmitReview {
         review: ReviewSubmission,

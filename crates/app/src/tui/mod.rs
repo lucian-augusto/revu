@@ -9,6 +9,7 @@
 //! - [`view`]: draws the screen shown, the status bar and the help popup.
 
 mod app;
+mod change;
 mod compose;
 mod effects;
 #[cfg(test)]

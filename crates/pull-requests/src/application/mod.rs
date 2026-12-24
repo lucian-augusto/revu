@@ -2,7 +2,9 @@
 //! domain and the outbound ports. The business rules stay in the domain.
 
 mod inspector;
+mod manager;
 mod service;
 
 pub use inspector::PullRequestInspector;
+pub use manager::PullRequestManager;
 pub use service::PullRequestService;

@@ -7,12 +7,16 @@ use std::sync::Arc;
 use revu_github::{GithubClient, SecretString};
 use revu_kernel::PullRequestRef;
 use revu_pull_requests::adapter::GithubPullRequests;
-use revu_pull_requests::application::{PullRequestInspector, PullRequestService};
-use revu_pull_requests::domain::{
-    CiStatus, Favourites, FileDiff, FileStatus, InboxFilter, PullRequestError, PullRequestState,
-    RequiredCi,
+use revu_pull_requests::application::{
+    PullRequestInspector, PullRequestManager, PullRequestService,
 };
-use revu_pull_requests::port::inbound::{BrowsePullRequests, InspectPullRequest};
+use revu_pull_requests::domain::{
+    ChangeError, CiStatus, Favourites, FileDiff, FileStatus, InboxFilter, Picked, PullRequestError,
+    PullRequestState, RequiredCi,
+};
+use revu_pull_requests::port::inbound::{
+    BrowsePullRequests, InspectPullRequest, ManagePullRequest,
+};
 use serde_json::{Value, json};
 use wiremock::matchers::{body_partial_json, body_string_contains, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -577,4 +581,147 @@ async fn a_list_github_wont_show_fails_the_load() {
     mount_pull_request(&server, ResponseTemplate::new(404)).await;
     let error = inspect(&adapter).open(&acme(42)).await.unwrap_err();
     assert!(matches!(error, PullRequestError::NotFound(_)), "{error:?}");
+}
+
+// --- Changing a draft state ---
+
+/// What GitHub answers for PR #7: its node id, mine, drafted or not.
+fn options_answer(is_draft: bool) -> Value {
+    json!({ "data": { "repository": { "pullRequest": {
+        "id": "PR_kwDO7",
+        "title": "Add rate limiting",
+        "state": "OPEN",
+        "isDraft": is_draft,
+        "viewerDidAuthor": true,
+    } } } })
+}
+
+/// The manager, with GitHub's options for PR #7 answered.
+async fn manager(
+    server: &MockServer,
+    adapter: &Arc<GithubPullRequests>,
+    is_draft: bool,
+) -> PullRequestManager {
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("viewerDidAuthor"))
+        .respond_with(ok(options_answer(is_draft)))
+        .mount(server)
+        .await;
+    PullRequestManager::new(adapter.clone())
+}
+
+#[tokio::test]
+async fn the_options_are_read_end_to_end() {
+    let (server, adapter) = github().await;
+    let options = manager(&server, &adapter, true)
+        .await
+        .options(&acme(7))
+        .await
+        .unwrap();
+    assert_eq!(options.node_id, "PR_kwDO7");
+    assert_eq!(options.state, PullRequestState::Open);
+    assert!(options.is_draft);
+    assert!(options.authored_by_me);
+}
+
+#[tokio::test]
+async fn marking_a_draft_ready_sends_one_mutation_with_the_node_id() {
+    let (server, adapter) = github().await;
+    let manager = manager(&server, &adapter, true).await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("markPullRequestReadyForReview"))
+        .and(body_partial_json(
+            json!({ "variables": { "id": "PR_kwDO7" } }),
+        ))
+        .respond_with(ok(json!({ "data": {
+            "markPullRequestReadyForReview": { "pullRequest": { "isDraft": false } }
+        } })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let change = manager
+        .options(&acme(7))
+        .await
+        .unwrap()
+        .toggle_draft(Picked::Elsewhere)
+        .unwrap();
+    manager.set_draft(change).await.unwrap();
+}
+
+#[tokio::test]
+async fn converting_to_a_draft_sends_one_mutation() {
+    let (server, adapter) = github().await;
+    let manager = manager(&server, &adapter, false).await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("convertPullRequestToDraft"))
+        .respond_with(ok(json!({ "data": {
+            "convertPullRequestToDraft": { "pullRequest": { "isDraft": true } }
+        } })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let change = manager
+        .options(&acme(7))
+        .await
+        .unwrap()
+        .toggle_draft(Picked::Elsewhere)
+        .unwrap();
+    manager.set_draft(change).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_refused_change_says_why_and_changed_nothing() {
+    let (server, adapter) = github().await;
+    let manager = manager(&server, &adapter, true).await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("markPullRequestReadyForReview"))
+        .respond_with(ok(json!({
+            "data": { "markPullRequestReadyForReview": null },
+            "errors": [{ "message": "Resource not accessible by integration" }],
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let change = manager
+        .options(&acme(7))
+        .await
+        .unwrap()
+        .toggle_draft(Picked::Elsewhere)
+        .unwrap();
+    let error = manager.set_draft(change).await.unwrap_err();
+    assert_eq!(
+        error,
+        ChangeError::Refused("Resource not accessible by integration".into())
+    );
+    assert!(!error.may_have_changed());
+}
+
+#[tokio::test]
+async fn an_unclear_change_is_sent_once_and_may_have_changed() {
+    let (server, adapter) = github().await;
+    let manager = manager(&server, &adapter, true).await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_string_contains("markPullRequestReadyForReview"))
+        .respond_with(ResponseTemplate::new(502).set_body_json(json!({ "message": "Bad Gateway" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let change = manager
+        .options(&acme(7))
+        .await
+        .unwrap()
+        .toggle_draft(Picked::Elsewhere)
+        .unwrap();
+    let error = manager.set_draft(change).await.unwrap_err();
+    assert!(matches!(error, ChangeError::Unknown(_)), "{error:?}");
+    assert!(error.may_have_changed());
 }

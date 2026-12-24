@@ -12,7 +12,7 @@ mod view;
 use std::cell::{Cell, RefCell};
 
 use revu_kernel::{PullRequestRef, WebUrl};
-use revu_pull_requests::domain::{ChangedFile, PullRequest, PullRequestSummary};
+use revu_pull_requests::domain::{ChangedFile, Picked, PullRequest, PullRequestSummary};
 
 use super::app::LoadState;
 use super::compose::Compose;
@@ -61,23 +61,32 @@ pub struct PullRequestScreen {
     pub review: Option<Compose>,
     /// A reply in an inline thread, open or kept, like `compose`.
     pub reply: Option<Compose>,
+    /// Where the pull request was picked: changing its draft state depends on it.
+    pub picked: Picked,
 }
 
 impl PullRequestScreen {
     /// Open the pull request behind an inbox row and start loading it.
-    pub fn open(summary: &PullRequestSummary) -> (Self, Effect) {
+    pub fn open(summary: &PullRequestSummary, picked: Picked) -> (Self, Effect) {
         Self::new(
             summary.id.clone(),
             summary.url.clone(),
             summary.title.clone(),
+            picked,
         )
     }
 
-    pub(crate) fn new(id: PullRequestRef, url: WebUrl, title: String) -> (Self, Effect) {
+    pub(crate) fn new(
+        id: PullRequestRef,
+        url: WebUrl,
+        title: String,
+        picked: Picked,
+    ) -> (Self, Effect) {
         let screen = Self {
             id,
             url,
             title,
+            picked,
             pull_request: None,
             load: LoadState::Loading,
             tab: PullRequestTab::Summary,

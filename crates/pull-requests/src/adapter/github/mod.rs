@@ -1,9 +1,11 @@
 //! GitHub implementation of the outbound ports, one file per port:
-//! [`finder`] searches for pull requests, [`reader`] loads one.
+//! [`finder`] searches for pull requests, [`reader`] loads one, [`writer`]
+//! changes its draft state.
 
 mod finder;
 mod reader;
 mod required_checks;
+mod writer;
 
 use std::sync::Arc;
 

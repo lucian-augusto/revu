@@ -65,7 +65,7 @@ crates/
 | `kernel` | `crates/shared/` | shared library | every crate, `domain/` included | Identity value objects: `RepoName`, `OrgName` (an organization's login, safe in a search query), `PullRequestRef`, `CommitSha`, `DiffSide`, `LineAnchor`, and `WebUrl` (an https link on the GitHub web host, the only kind revu hands to the browser). Each is validated when built. Plus `text::plain`, the filter for untrusted text that every crate must share. No I/O. |
 | `github` | `crates/shared/` | shared library | `adapter/` modules and `app` only, never `domain/` or `port/` | Authenticated REST + GraphQL client, pagination, error mapping, token discovery (chain of responsibility: `$GITHUB_TOKEN` → `$GH_TOKEN` → `gh auth token`). No business rules. |
 | `editor` | `crates/shared/` | shared library | `app` only (UI) | `revu-editor`: a multi-line text editor widget for ratatui that draws characters that show nothing (bidi controls, zero-width characters, escapes) as `⟨U+XXXX⟩` tokens. Depends on no revu crate, so it can be published on its own later. No I/O. |
-| `pull-requests` | `crates/` | feature | `app` | Inbox (PRs that involve me), PR details, changed files, diff parsing, existing comments and reviews. |
+| `pull-requests` | `crates/` | feature | `app` | Inbox (PRs that involve me), PR details, changed files, diff parsing, existing comments and reviews, marking a pull request ready for review or a draft (who may, and what is sent). |
 | `review` | `crates/` | feature | `app` | Draft reviews (inline comments), verdict rules (approve / request changes / comment), publishing, conversation comments. |
 | `ai-assistant` | `crates/` | feature | `app` | AI review sessions: prompt policy, transcript, streaming agent events. |
 | `app` | `crates/` | composition root + UI | nobody | Config, DI wiring, mapping between features, ratatui TUI. |
@@ -161,6 +161,7 @@ Rules:
 
 - **Inbox filters:** *Favourites* (only with favourites in the config file, and then first),
   *Review requested*, *Involved*, *Mine*, *My repos* (open PRs in repos I own or collaborate on).
+- **Draft change:** a pull request is marked ready or a draft only if it is open and yours, or picked on *My repos*; `ChangeOptions::toggle_draft` is the only way to build a `DraftChange`.
 - **Favourites:** repositories and organizations from the config file, at most 100, each once.
 - **Patch / DiffLine:** a parsed unified diff, with old and new line numbers for
   each line. `DiffLine::anchor()` gives the GitHub `(path, line, side)`
@@ -190,6 +191,8 @@ Rules:
 | Reviews | `GET /repos/{o}/{r}/pulls/{n}/reviews` (up to 1,000) |
 | Submit review | `POST /repos/{o}/{r}/pulls/{n}/reviews` `{commit_id, event, body, comments[{path,line,side,body}]}` |
 | Comment | `POST /repos/{o}/{r}/issues/{n}/comments` |
+| Draft options | GraphQL `repository{pullRequest{id title state isDraft viewerDidAuthor}}`, read before each change |
+| Ready / draft | GraphQL `markPullRequestReadyForReview` or `convertPullRequestToDraft` `(input: {pullRequestId})`, the node id in `variables` |
 
 The four lists of a PR load at the same time as its details. Each list stops at its limit, and items
 revu can't read (or reviews with an unknown state) are skipped; both are recorded per list
@@ -200,7 +203,7 @@ Memory stays bounded: each page is mapped as it arrives, each diff has at most 2
 diffs share a budget of 200,000 lines and 64 MiB (the bytes catch minified files, whose few lines are
 very long). A file past either is `FileDiff::NotLoaded`, for the browser.
 
-Writes (the two POSTs) are sent once and never retried by revu. A review goes in one request, so GitHub
+Writes (the two POSTs) are sent once and never retried by revu. A draft-state change is sent once too; after no clear answer, revu reloads the pull request instead of retrying. A review goes in one request, so GitHub
 takes all of it or none, and it always names its `event`: without one GitHub would leave it pending.
 A failure says whether anything may have been posted (`PostError::may_have_posted`, from
 `GithubError::outcome_unknown`): only a timeout, a dropped connection, a server error (5xx) or an
@@ -315,8 +318,8 @@ Screens: **Inbox** → **Pull request** (tabs: *Summary*, *Files*, *Assistant*) 
 | Where | Keys |
 |---|---|
 | Global | `?` help · `Ctrl+C` quit (with an unsent comment or drafts, a second `Ctrl+C`) · `O` open in browser · `r` reload |
-| Inbox | `j/k` move · `Tab`/`1 2 3…` filter (5 with favourites) · `Enter` open · `o` open any pull request by name or link (the open box: the command line's parser, so the same checks; a paste is text, its line breaks dropped; a mistake keeps the box and says why) · `/` search: narrows every filter by name, title or author as typed (`↑/↓` and `Tab` still work; `Enter` keeps it, then `n`/`N` step through the matches, around the ends; `Esc` clears it) · `q` quit (with drafts, a second `q`; `Esc` clears a search first). After a review, comment or reply is posted (or may have been: no clear answer, or `Ctrl+Y`), going back to the list refreshes every tab that has loaded, the one shown first; at once if the answer comes after you went back; and once more 20 s after the post, as GitHub's search lags behind it (measured: 6–9 s for a comment, 17 s for a review; only the latest post's refresh counts, and if you're on a pull request then, it waits for you to go back). Not after a refusal, nor after only looking |
-| PR | `Tab`/`1-3` tabs · `q`/`Esc` back · `a` approve · `x` request changes · `s` comment: each opens the review window, which lists what it sends (verdict, commit, each draft) and keeps its summary on `Esc` · `C` conversation comment · on the Summary, `/` find in it as drawn (description, reviews, comments): the view goes to the first row with it as you type (`Enter` keeps it, `Esc` cancels back), then `n`/`N` the next and previous row, around the ends, and `Esc` clears it before it leaves |
+| Inbox | `j/k` move · `W` ready for review, or a draft again (a box reads GitHub first; `W` again sends it; `Esc` cancels) · `Tab`/`1 2 3…` filter (5 with favourites) · `Enter` open · `o` open any pull request by name or link (the open box: the command line's parser, so the same checks; a paste is text, its line breaks dropped; a mistake keeps the box and says why) · `/` search: narrows every filter by name, title or author as typed (`↑/↓` and `Tab` still work; `Enter` keeps it, then `n`/`N` step through the matches, around the ends; `Esc` clears it) · `q` quit (with drafts, a second `q`; `Esc` clears a search first). After a review, comment or reply is posted (or may have been: no clear answer, or `Ctrl+Y`), going back to the list refreshes every tab that has loaded, the one shown first; at once if the answer comes after you went back; and once more 20 s after the post, as GitHub's search lags behind it (measured: 6–9 s for a comment, 17 s for a review; only the latest post's refresh counts, and if you're on a pull request then, it waits for you to go back). Not after a refusal, nor after only looking |
+| PR | `Tab`/`1-3` tabs · `q`/`Esc` back · `W` ready for review, or a draft again · `a` approve · `x` request changes · `s` comment: each opens the review window, which lists what it sends (verdict, commit, each draft) and keeps its summary on `Esc` · `C` conversation comment · on the Summary, `/` find in it as drawn (description, reviews, comments): the view goes to the first row with it as you type (`Enter` keeps it, `Esc` cancels back), then `n`/`N` the next and previous row, around the ends, and `Esc` clears it before it leaves |
 | Files | `j/k` line · `n/p` file · `Ctrl+d/u` page · `c` draft a comment on the line, or edit its draft (`Ctrl+S` saves it, nothing is sent; `Esc` asks before dropping text or changes) · `d` delete the line's draft · `D` delete all of the PR's drafts (both ask first) · `R` reply to a thread on the line, posted at once (`R` again in an empty reply: the line's next thread; `Esc` keeps it, `R` brings it back) · `h` hide or show others' comments (drafts stay) · `/` find in the diff, every file: the cursor goes to the first line with it as you type (`Enter` keeps it, `Esc` cancels back to where it was); once kept, `n`/`N` the next and previous line with it, across files and around the ends (`]`/`p` still change file), and `Esc` clears it before it leaves · `A` ask AI about this line |
 | Assistant | type + `Enter` send (empty Enter on a new session = full review) · `Esc` cancel/leave · `PgUp/PgDn` scroll |
 | Compose modal | `Ctrl+S` post, or send the review (asks first about hidden characters, for a review on an older commit than the head, and after no clear answer from GitHub unless a look found it missing; then it looks once more before sending, as it may arrive late) · after no clear answer, the window says what a look at the pull request found, and `Ctrl+Y` takes it as arrived (a review's drafts that went with it are cleared) · `Esc` close, keeping the comment for `C` · `Ctrl+D` discard (asks first if there is text) · every other key edits; a paste is text. Leaving the pull request with a kept comment asks first |

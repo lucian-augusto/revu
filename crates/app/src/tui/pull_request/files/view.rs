@@ -746,6 +746,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
+    use revu_pull_requests::domain::Picked;
 
     use crate::tui::app::{App, Screen};
     use crate::tui::fixtures;
@@ -757,7 +758,7 @@ mod tests {
     /// The app on PR #42's Files tab, loaded with `pr`.
     fn app_with(pr: revu_pull_requests::domain::PullRequest) -> App {
         let mut app = App::new();
-        let (screen, _) = PullRequestScreen::open(&fixtures::summary(42));
+        let (screen, _) = PullRequestScreen::open(&fixtures::summary(42), Picked::Elsewhere);
         app.screen = Screen::PullRequest(Box::new(screen));
         update(
             &mut app,

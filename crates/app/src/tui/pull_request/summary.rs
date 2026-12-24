@@ -377,7 +377,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
-    use revu_pull_requests::domain::Comment;
+    use revu_pull_requests::domain::{Comment, Picked};
 
     use super::*;
     use crate::tui::app::{App, Screen, Status};
@@ -390,7 +390,7 @@ mod tests {
     /// The app with PR #42 open, loaded with `pr` (or still loading).
     fn app_with(pr: Option<PullRequest>) -> App {
         let mut app = App::new();
-        let (screen, effect) = PullRequestScreen::open(&fixtures::summary(42));
+        let (screen, effect) = PullRequestScreen::open(&fixtures::summary(42), Picked::Elsewhere);
         assert_eq!(effect, Effect::LoadPullRequest(fixtures::id(42)));
         app.screen = Screen::PullRequest(Box::new(screen));
         if let Some(pr) = pr {
@@ -683,7 +683,9 @@ mod tests {
         let mut summary = fixtures::summary(42);
         summary.title = hostile::text("«it»");
         let mut app = App::new();
-        app.screen = Screen::PullRequest(Box::new(PullRequestScreen::open(&summary).0));
+        app.screen = Screen::PullRequest(Box::new(
+            PullRequestScreen::open(&summary, Picked::Elsewhere).0,
+        ));
         hostile::assert_safe(&buffer(&app), &["«it»"]);
         update(
             &mut app,

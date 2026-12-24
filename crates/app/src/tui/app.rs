@@ -3,9 +3,10 @@
 use std::collections::HashMap;
 
 use revu_kernel::{PullRequestRef, WebUrl};
-use revu_pull_requests::domain::{InboxFilter, InboxSort};
+use revu_pull_requests::domain::{InboxFilter, InboxSort, Picked};
 use revu_review::domain::ReviewDraft;
 
+use super::change::ChangeBox;
 use super::inbox::Inbox;
 use super::msg::Effect;
 use super::pull_request::PullRequestScreen;
@@ -17,6 +18,9 @@ pub struct App {
     /// Kept while a pull request is open, so going back is instant.
     pub inbox: Inbox,
     pub show_help: bool,
+    /// The box to mark a pull request ready or a draft, while it's open. It
+    /// takes every key.
+    pub change: Option<ChangeBox>,
     pub status: Option<Status>,
     pub spinner: usize,
     pub should_quit: bool,
@@ -58,6 +62,7 @@ impl App {
             screen: Screen::Inbox,
             inbox: Inbox::new(filters),
             show_help: false,
+            change: None,
             status: None,
             spinner: 0,
             should_quit: false,
@@ -109,7 +114,7 @@ impl App {
     /// Show a pull request that was named rather than picked from the
     /// inbox. Its title is unknown until it loads.
     pub fn open(&mut self, id: PullRequestRef, url: WebUrl) -> Vec<Effect> {
-        let (screen, effect) = PullRequestScreen::new(id, url, String::new());
+        let (screen, effect) = PullRequestScreen::new(id, url, String::new(), Picked::Elsewhere);
         self.screen = Screen::PullRequest(Box::new(screen));
         vec![effect]
     }

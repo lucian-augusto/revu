@@ -142,6 +142,22 @@ impl Inbox {
         }
     }
 
+    /// Mark `id` as a draft, or ready, in every tab that lists it, and sort
+    /// those tabs again.
+    pub fn set_draft(&mut self, id: &PullRequestRef, is_draft: bool) {
+        let needle = self.needle();
+        for tab in &mut self.tabs {
+            let mut listed = false;
+            for pr in tab.page.pull_requests.iter_mut().filter(|pr| &pr.id == id) {
+                pr.is_draft = is_draft;
+                listed = true;
+            }
+            if listed {
+                tab.sort(self.sort, needle.as_ref());
+            }
+        }
+    }
+
     pub fn active(&self) -> &InboxTab {
         &self.tabs[self.active]
     }

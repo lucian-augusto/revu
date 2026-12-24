@@ -326,6 +326,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("s, then Ctrl+S", "save the sort as your default"),
     ("o", "open a pull request by name or link"),
     ("O", "open the selected one on GitHub"),
+    ("W", "ready for review, or a draft again"),
     ("r", "refresh this filter"),
     ("?", "this help"),
     ("q, Esc, Ctrl+C", "quit (Esc clears a search first)"),

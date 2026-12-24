@@ -13,6 +13,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 
 use super::app::{App, Screen};
+use super::change;
 use super::compose;
 use super::inbox;
 use super::pull_request::{self, PullRequestTab};
@@ -42,6 +43,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
     if let (Screen::Inbox, Some(open_box)) = (&app.screen, &app.inbox.open_box) {
         inbox::draw_open_box(frame, open_box);
+    }
+    if let Some(change) = &app.change {
+        change::draw(frame, app, change);
     }
     if app.show_help {
         draw_help(frame, help(app));

@@ -39,6 +39,7 @@ cargo run --release -- https://github.com/owner/repo/pull/123
 
 With revu running, `o` on the PR list does the same: type the name or paste the link, then `Enter`.
 `O` opens the selected pull request on GitHub.
+`W` marks a pull request you opened, or one picked on the *My repos* tab, ready for review, or a draft again; revu reads it from GitHub first and asks for the key again.
 
 ## Configuration (optional)
 

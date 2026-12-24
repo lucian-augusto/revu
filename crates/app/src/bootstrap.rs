@@ -9,8 +9,12 @@ use anyhow::Context;
 use crate::config::Config;
 use revu_github::{ChainTokenSource, GithubClient};
 use revu_pull_requests::adapter::GithubPullRequests;
-use revu_pull_requests::application::{PullRequestInspector, PullRequestService};
-use revu_pull_requests::port::inbound::{BrowsePullRequests, InspectPullRequest};
+use revu_pull_requests::application::{
+    PullRequestInspector, PullRequestManager, PullRequestService,
+};
+use revu_pull_requests::port::inbound::{
+    BrowsePullRequests, InspectPullRequest, ManagePullRequest,
+};
 use revu_review::adapter::github::GithubReviews;
 use revu_review::application::ReviewService;
 use revu_review::port::inbound::ReviewCommands;
@@ -20,6 +24,7 @@ use revu_review::port::inbound::ReviewCommands;
 pub struct Services {
     pub inbox: Arc<dyn BrowsePullRequests>,
     pub pull_request: Arc<dyn InspectPullRequest>,
+    pub manage: Arc<dyn ManagePullRequest>,
     pub review: Arc<dyn ReviewCommands>,
 }
 
@@ -48,11 +53,13 @@ pub async fn wire(config: Config) -> anyhow::Result<Services> {
         PullRequestService::new(pull_requests.clone(), pull_requests.clone())
             .with_favourites(config.favourites),
     );
+    let manage = Arc::new(PullRequestManager::new(pull_requests.clone()));
     let pull_request = Arc::new(PullRequestInspector::new(pull_requests));
 
     Ok(Services {
         inbox,
         pull_request,
+        manage,
         review,
     })
 }
