@@ -47,9 +47,8 @@ without the fuzzer.
   fails there.
 - **Weekly,** and by hand from the Actions tab: ClusterFuzzLite
   (`.github/workflows/fuzz.yml`, built by `.clusterfuzzlite/`) fuzzes
-  every target for 30 minutes, starting from the seeds and the inputs
-  earlier runs kept, with diffs up to 64 KiB. It then prunes the kept
-  inputs to those that add coverage.
+  every target for 30 minutes in all, starting from the seeds, with diffs
+  up to 64 KiB. It keeps no inputs between runs (the workflow says why).
 - **A pull request that changes the fuzzing setup** also gets a 2-minute
   run, so a broken setup shows there.
 
