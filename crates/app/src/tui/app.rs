@@ -6,6 +6,7 @@ use revu_kernel::{PullRequestRef, WebUrl};
 use revu_pull_requests::domain::{InboxFilter, InboxSort};
 use revu_review::domain::ReviewDraft;
 
+use super::assistant::Conversation;
 use super::inbox::Inbox;
 use super::msg::Effect;
 use super::pull_request::PullRequestScreen;
@@ -24,6 +25,10 @@ pub struct App {
     /// pull request keeps them. Never empty: a draft goes with its last
     /// comment.
     pub drafts: HashMap<PullRequestRef, ReviewDraft>,
+    /// The AI assistant's conversations, per pull request: kept while revu
+    /// runs, so leaving a pull request keeps its conversation, and a turn
+    /// goes on while another pull request is shown.
+    pub conversations: HashMap<PullRequestRef, Conversation>,
     /// A question about losing an unsent comment or a draft: the same key
     /// again goes ahead, any other key takes it back.
     pub armed: Option<Confirm>,
@@ -62,6 +67,7 @@ impl App {
             spinner: 0,
             should_quit: false,
             drafts: HashMap::new(),
+            conversations: HashMap::new(),
             armed: None,
         }
     }
@@ -96,14 +102,23 @@ impl App {
     /// when nothing would be.
     pub fn unsent(&self) -> Option<String> {
         let comment = self.has_kept_comment();
-        Some(match (comment, self.draft_count()) {
-            (false, 0) => return None,
-            (true, 0) => "Your comment isn't posted".to_owned(),
-            (false, 1) => "Your draft comment isn't sent".to_owned(),
-            (false, n) => format!("Your {n} draft comments aren't sent"),
-            (true, 1) => "Your comment and 1 draft comment aren't sent".to_owned(),
-            (true, n) => format!("Your comment and {n} draft comments aren't sent"),
-        })
+        let unsent = match (comment, self.draft_count()) {
+            (false, 0) => None,
+            (true, 0) => Some("Your comment isn't posted".to_owned()),
+            (false, 1) => Some("Your draft comment isn't sent".to_owned()),
+            (false, n) => Some(format!("Your {n} draft comments aren't sent")),
+            (true, 1) => Some("Your comment and 1 draft comment aren't sent".to_owned()),
+            (true, n) => Some(format!("Your comment and {n} draft comments aren't sent")),
+        };
+        // A turn stopped now is lost, and what it cost with it.
+        match (unsent, super::assistant::working(self)) {
+            (unsent, 0) => unsent,
+            (None, 1) => Some("The assistant is still working".to_owned()),
+            (None, n) => Some(format!(
+                "The assistant is still working on {n} pull requests"
+            )),
+            (Some(unsent), _) => Some(format!("{unsent}, and the assistant is still working")),
+        }
     }
 
     /// Show a pull request that was named rather than picked from the

@@ -11,7 +11,7 @@ assistant. Rust, modular monolith, package-by-feature, hexagonal modules.
                      ┌──────────────────────────────────────────┐
                      │  app  (library + binary `revu`)          │
                      │  ├─ bootstrap.rs   composition root (DI) │
-                     │  ├─ config.rs                            │
+                     │  ├─ config/        one file per section  │
                      │  ├─ context.rs     feature-to-feature    │
                      │  │                 mapping (ACL)         │
                      │  └─ tui/           driving adapter       │
@@ -87,7 +87,7 @@ crates/
 
 ### Configuration lives in `app`
 
-The config file (`~/.config/revu/config.toml`) is read by the composition root, `app/src/config.rs`, not by a
+The config file (`~/.config/revu/config.toml`) is read by the composition root, `app/src/config/`, not by a
 crate of its own:
 
 - **It translates at the edge.** It turns settings from outside into each feature's own types
@@ -95,10 +95,10 @@ crate of its own:
   when the file is missing, as with every other outside concern.
 - **One file serves several features.** A config crate would either depend on all of them (a second
   composition root) or keep string-only copies of their types for `app` to map again.
-- **It splits by section as it grows.** Today it has one section and is one file. When the second one
-  arrives (Phase 4: local checkouts), it becomes a folder: `config/mod.rs` for the path, loading, size
-  limit and error wording, plus one file per section that parses its part and maps it to its feature's
-  type (`config/favourites.rs`, `config/checkouts.rs`).
+- **One file per section.** `config/mod.rs` has the path, loading, size limit and error wording; each
+  section's file parses its part and maps it to its feature's type: `favourites.rs`, `pr_list.rs` (which
+  also saves the sort) and `assistant.rs` (the spending cap per turn: $1.00 unless set, from $0.01 to $20,
+  and never off). Local checkouts (4e) add `checkouts.rs`.
 
 ## 3. Inside a feature module (hexagonal)
 
@@ -156,7 +156,7 @@ Rules:
 | Chain of responsibility | Token discovery (`ChainTokenSource`). |
 | Builder | Adapter configuration (`ClaudeCodeAgent::new(..).with_model(..)`). |
 | Elm architecture / Command | TUI: `update(&mut App, Msg) -> Vec<Effect>` is pure; an `EffectRunner` performs I/O and feeds results back as `Msg`. |
-| Anti-corruption layer | `app/context.rs` maps `pull_requests::PullRequest` → `ai_assistant::ReviewContext`, so features never import each other. |
+| Anti-corruption layer | `app/context.rs` maps `pull_requests::PullRequest` → `ai_assistant::ReviewContext`, so features never import each other: the details, each file with its diff written back as text (`Patch` is `Display`, and reads back the same), the discussion with revu's words for states and roles (a pending review, the reviewer's own draft, is left out), and the lists GitHub cut. Nothing is cleaned there: the prompt policy does that. |
 | Parse, don't validate | `ReviewSubmission` can only be built through `ReviewDraft::prepare`, so an invalid review can't reach the gateway. |
 
 ## 5. Key domain concepts
@@ -287,7 +287,9 @@ no second, weaker setup.
   names it was given, so revu removes the folder under both names. It holds the PR's text the agent saw. When a session is closed, or revu exits,
   revu removes its working directory and that folder, once no turn in the session runs; a session closed while a
   turn runs stays closed. The working directory is new, so the folder holds that session alone; revu never
-  follows a link there. A crash leaves both behind, as with any Claude Code session.
+  follows a link there. Closing the terminal (SIGHUP) or SIGTERM (closing the console window on Windows)
+  quits revu the usual way, so this still runs; a crash or `kill -9` leaves both behind, as with any Claude Code
+  session.
 - Deny rules always win over allow rules. So, though `--restricted` already keeps reads in the folder, the settings
   revu passes (`--settings`) also deny the known secret locations by name:
   `~/.ssh`, `~/.config/gh`, `~/.gnupg`, `~/.aws`, `~/.config/gcloud`, `~/.kube`, `~/.netrc`, `~/.git-credentials`

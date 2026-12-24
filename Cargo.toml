@@ -48,7 +48,7 @@ thiserror = "2"
 # the rest of the file (comments, layout) as the user wrote it.
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "io-util", "sync", "time", "fs"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "io-util", "sync", "time", "fs", "signal"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Display width of text, for wrapping; the version ratatui uses.

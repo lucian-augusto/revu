@@ -1,0 +1,305 @@
+//! The AI assistant's conversations, one per pull request, kept while revu
+//! runs: starting a turn, taking its events, stopping it, and closing a
+//! conversation. The *Assistant* tab draws them and calls these.
+
+use revu_ai_assistant::domain::{AgentEvent, AgentSession, Ask, Status};
+use revu_kernel::{CommitSha, PullRequestRef};
+
+use super::app::{App, Screen};
+use super::msg::Effect;
+use crate::context::review_context;
+
+/// One pull request's conversation with the assistant.
+#[derive(Debug, Default)]
+pub struct Conversation {
+    pub session: AgentSession,
+    /// Counts the turns started, so a stopped turn's last events can't land
+    /// in the next one.
+    pub turn: u64,
+    /// The head commit the assistant last saw: a later one means the pull
+    /// request changed since.
+    pub seen_head: Option<CommitSha>,
+}
+
+/// How many pull requests the assistant is working on.
+pub fn working(app: &App) -> usize {
+    app.conversations
+        .values()
+        .filter(|c| c.session.status() == Status::Working)
+        .count()
+}
+
+/// Start a turn asking `ask` about the pull request on screen; why not, in
+/// words, when it can't.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the Assistant tab (step 4c, part 4) asks")
+)]
+pub fn ask(app: &mut App, ask: Ask) -> Result<Effect, String> {
+    let Screen::PullRequest(screen) = &app.screen else {
+        return Err("Open a pull request first.".into());
+    };
+    let Some(pull_request) = &screen.pull_request else {
+        return Err("Wait for the pull request to load.".into());
+    };
+    let id = screen.id.clone();
+    let conversation = app.conversations.entry(id.clone()).or_default();
+    let resume = conversation
+        .session
+        .begin(&ask)
+        .map_err(|error| error.to_string())?;
+    conversation.turn += 1;
+    // A first turn and a full review bring the pull request as it is now.
+    if resume.is_none() || ask == Ask::FullReview {
+        conversation.seen_head = Some(pull_request.details.head_sha.clone());
+    }
+    Ok(Effect::Ask {
+        id,
+        turn: conversation.turn,
+        context: Box::new(review_context(pull_request)),
+        ask,
+        resume,
+    })
+}
+
+/// Take an event of a turn; one of an earlier turn is dropped.
+pub fn on_event(app: &mut App, id: &PullRequestRef, turn: u64, event: AgentEvent) {
+    if let Some(conversation) = app.conversations.get_mut(id)
+        && conversation.turn == turn
+    {
+        conversation.session.apply(event);
+    }
+}
+
+/// A turn's events stopped: if it never said how it ended, it failed.
+pub fn on_end(app: &mut App, id: &PullRequestRef, turn: u64) {
+    if let Some(conversation) = app.conversations.get_mut(id)
+        && conversation.turn == turn
+    {
+        conversation.session.ended_unexpectedly();
+    }
+}
+
+/// Stop the pull request's running turn, if it has one.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the Assistant tab (step 4c, part 4) stops turns")
+)]
+pub fn stop(app: &mut App, id: &PullRequestRef) -> Vec<Effect> {
+    match app.conversations.get_mut(id) {
+        Some(conversation) if conversation.session.status() == Status::Working => {
+            conversation.session.cancel();
+            vec![Effect::StopAsk { id: id.clone() }]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Close the pull request's conversation, stopping its turn: what was kept
+/// of it goes, on disk included.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the Assistant tab (step 4c, part 4) closes them")
+)]
+pub fn close(app: &mut App, id: &PullRequestRef) -> Vec<Effect> {
+    let Some(conversation) = app.conversations.remove(id) else {
+        return Vec::new();
+    };
+    let mut effects = Vec::new();
+    if conversation.session.status() == Status::Working {
+        effects.push(Effect::StopAsk { id: id.clone() });
+    }
+    if let Some(session) = conversation.session.session() {
+        effects.push(Effect::CloseConversation(session.clone()));
+    }
+    effects
+}
+
+#[cfg(test)]
+mod tests {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use revu_ai_assistant::domain::{Entry, Question, SessionId};
+
+    use super::*;
+    use crate::tui::fixtures::{id, loaded, loaded_inbox_with, open_pr, pr_screen, press};
+    use crate::tui::msg::Msg;
+    use crate::tui::update::update;
+
+    fn session(s: &str) -> SessionId {
+        SessionId::parse(s).unwrap()
+    }
+
+    /// An app on PR #1, loaded.
+    fn app() -> App {
+        let mut app = loaded_inbox_with(1);
+        press(&mut app, KeyCode::Enter);
+        loaded(&mut app, 1, Ok(1));
+        app
+    }
+
+    fn event(app: &mut App, turn: u64, event: AgentEvent) {
+        update(
+            app,
+            Msg::Assistant {
+                id: id(1),
+                turn,
+                event,
+            },
+        );
+    }
+
+    fn transcript(app: &App) -> &[Entry] {
+        app.conversations[&id(1)].session.transcript()
+    }
+
+    #[test]
+    fn a_turn_needs_the_pull_request_loaded() {
+        let mut app = open_pr(&[1]);
+        assert_eq!(
+            ask(&mut app, Ask::FullReview),
+            Err("Wait for the pull request to load.".into())
+        );
+        assert!(app.conversations.is_empty());
+        let mut list = crate::tui::fixtures::loaded_app(&[1]);
+        assert!(ask(&mut list, Ask::FullReview).is_err());
+    }
+
+    #[test]
+    fn a_first_turn_brings_the_pull_request() {
+        let mut app = app();
+        let effect = ask(&mut app, Ask::FullReview).unwrap();
+        let pr = pr_screen(&mut app).pull_request.clone().unwrap();
+        assert_eq!(
+            effect,
+            Effect::Ask {
+                id: id(1),
+                turn: 1,
+                context: Box::new(review_context(&pr)),
+                ask: Ask::FullReview,
+                resume: None,
+            }
+        );
+        assert_eq!(working(&app), 1);
+        assert_eq!(
+            app.conversations[&id(1)].seen_head,
+            Some(pr.details.head_sha.clone())
+        );
+        // One turn at a time.
+        assert_eq!(
+            ask(&mut app, Ask::FullReview),
+            Err("The assistant is still working: wait, or press Esc twice to stop it.".into())
+        );
+    }
+
+    #[test]
+    fn a_follow_up_resumes_the_session_it_started() {
+        let mut app = app();
+        ask(&mut app, Ask::FullReview).unwrap();
+        event(&mut app, 1, AgentEvent::Started(session("s-1")));
+        event(&mut app, 1, AgentEvent::Text("Looks fine.".into()));
+        event(
+            &mut app,
+            1,
+            AgentEvent::Finished {
+                turns: None,
+                cost_usd: None,
+            },
+        );
+        assert_eq!(working(&app), 0);
+        let question = Ask::Question(Question::parse("Why?").unwrap());
+        let Effect::Ask { turn, resume, .. } = ask(&mut app, question).unwrap() else {
+            panic!("not a turn");
+        };
+        assert_eq!((turn, resume), (2, Some(session("s-1"))));
+    }
+
+    #[test]
+    fn a_stopped_turns_last_events_dont_reach_the_next() {
+        let mut app = app();
+        ask(&mut app, Ask::FullReview).unwrap();
+        assert_eq!(stop(&mut app, &id(1)), [Effect::StopAsk { id: id(1) }]);
+        assert_eq!(transcript(&app).last(), Some(&Entry::Cancelled));
+        assert_eq!(stop(&mut app, &id(1)), [], "nothing left to stop");
+
+        ask(&mut app, Ask::FullReview).unwrap();
+        event(&mut app, 1, AgentEvent::Text("late, from turn 1".into()));
+        update(&mut app, Msg::AssistantEnded { id: id(1), turn: 1 });
+        assert_eq!(working(&app), 1, "turn 2 still runs");
+        event(&mut app, 2, AgentEvent::Text("turn 2".into()));
+        assert_eq!(
+            transcript(&app).last(),
+            Some(&Entry::Agent("turn 2".into()))
+        );
+        assert!(
+            !transcript(&app).contains(&Entry::Agent("late, from turn 1".into())),
+            "{:?}",
+            transcript(&app)
+        );
+        // Its events stopped without an end: it failed.
+        update(&mut app, Msg::AssistantEnded { id: id(1), turn: 2 });
+        assert_eq!(working(&app), 0);
+        assert!(matches!(transcript(&app).last(), Some(Entry::Failed(_))));
+    }
+
+    #[test]
+    fn closing_stops_the_turn_and_lets_the_session_go() {
+        let mut app = app();
+        assert_eq!(close(&mut app, &id(1)), []);
+        ask(&mut app, Ask::FullReview).unwrap();
+        event(&mut app, 1, AgentEvent::Started(session("s-1")));
+        assert_eq!(
+            close(&mut app, &id(1)),
+            [
+                Effect::StopAsk { id: id(1) },
+                Effect::CloseConversation(session("s-1"))
+            ]
+        );
+        assert!(app.conversations.is_empty());
+        // Its last events go nowhere.
+        event(&mut app, 1, AgentEvent::Text("late".into()));
+        assert!(app.conversations.is_empty());
+    }
+
+    #[test]
+    fn leaving_the_pull_request_keeps_the_turn_running() {
+        let mut app = app();
+        ask(&mut app, Ask::FullReview).unwrap();
+        press(&mut app, KeyCode::Char('q'));
+        assert!(matches!(app.screen, Screen::Inbox));
+        event(&mut app, 1, AgentEvent::Text("still here".into()));
+        assert_eq!(
+            transcript(&app).last(),
+            Some(&Entry::Agent("still here".into()))
+        );
+    }
+
+    #[test]
+    fn quitting_while_it_works_asks_first() {
+        let mut app = app();
+        ask(&mut app, Ask::FullReview).unwrap();
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        update(&mut app, Msg::Key(ctrl_c));
+        assert!(!app.should_quit);
+        let status = app.status.clone().unwrap();
+        assert!(status.is_error);
+        assert_eq!(
+            status.text,
+            "The assistant is still working: Ctrl+C again to quit anyway."
+        );
+        update(&mut app, Msg::Key(ctrl_c));
+        assert!(app.should_quit);
+
+        // From the list, too.
+        let mut app = self::app();
+        ask(&mut app, Ask::FullReview).unwrap();
+        press(&mut app, KeyCode::Char('q'));
+        press(&mut app, KeyCode::Char('q'));
+        assert!(!app.should_quit);
+        assert_eq!(
+            app.status.clone().unwrap().text,
+            "The assistant is still working: q again to quit anyway."
+        );
+        press(&mut app, KeyCode::Char('q'));
+        assert!(app.should_quit);
+    }
+}

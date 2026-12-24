@@ -39,6 +39,12 @@ CONFIG:
         sort = \"review\"     # pull-request, title, author, changes, ci, review, age
         order = \"descending\" # optional: ascending if left out
 
+    The AI assistant's spending cap per turn, in dollars ($1.00 unless
+    set; from 0.01 to 20; it can't be turned off):
+
+        [assistant]
+        max_cost_per_turn = 2.50
+
     A mistake in the file stops revu and says where.
 
 LOGS:
