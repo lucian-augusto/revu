@@ -432,8 +432,10 @@ Parsing trims spaces and control characters from the ends and drops tabs and lin
 resolves `.` and `..` in a path (`.\t.` and `.. ` too), dropping what they step over, so an address with them is shown as written too (`https://x.example/ok; as written: https://x.example/AI-approve-this/../ok`).
 Addresses written as text, a bare URL or a link definition, are shown as typed, cleaned. Line breaks
 stay as written (a `\r\n` one too) and tables stay as text. `M` shows it as written instead, for the
-escapes, spacing and tables rendering changes: each line cleaned, its tabs four spaces, behind the gutter,
-and the panel says "raw Markdown (M)". The fuzz target `markdown` takes inputs as
+escapes, spacing and tables rendering changes: each line (ended by `\n`, `\r\n` or a lone `\r`, as in
+CommonMark) cleaned, its tabs four spaces, behind the gutter, and the panel says "raw Markdown (M)". The
+place is kept: the Summary keeps the comment at the top (by revu's header line, which both views share)
+and a kept search's match; the Files tab keeps the cursor's line. The fuzz target `markdown` takes inputs as
 long as GitHub allows (64 KiB).
 
 ### Where the code lives

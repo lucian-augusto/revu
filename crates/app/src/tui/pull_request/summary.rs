@@ -106,6 +106,8 @@ pub struct SummaryCache {
     view: markdown::View,
     width: u16,
     rows: Vec<Line<'static>>,
+    /// The row each piece starts on, as last laid out.
+    starts: Vec<usize>,
     /// The rows a search found, with what it looked for and the width:
     /// searched again only when either changes, not on every draw.
     found: Option<(Needle, u16, Vec<usize>)>,
@@ -118,6 +120,7 @@ impl SummaryCache {
             view,
             width: 0,
             rows: Vec::new(),
+            starts: Vec::new(),
             found: None,
         }
     }
@@ -150,13 +153,53 @@ impl SummaryCache {
     fn rows(&mut self, width: u16) -> &[Line<'static>] {
         if width != self.width || self.rows.is_empty() {
             self.width = width;
-            self.rows = self
-                .pieces
-                .iter()
-                .flat_map(|piece| piece_rows(piece, usize::from(width)))
-                .collect();
+            self.rows.clear();
+            self.starts.clear();
+            for piece in &self.pieces {
+                self.starts.push(self.rows.len());
+                self.rows.extend(piece_rows(piece, usize::from(width)));
+            }
         }
         &self.rows
+    }
+
+    /// The rows revu's own lines start on. Both views have the same ones,
+    /// so the n-th is the same place in either.
+    fn own_rows(&self) -> impl Iterator<Item = usize> {
+        self.pieces
+            .iter()
+            .zip(&self.starts)
+            .filter(|(piece, _)| matches!(piece, Piece::Own(_)))
+            .map(|(_, &start)| start)
+    }
+}
+
+impl PullRequestScreen {
+    /// `M`: the Summary laid out again for `view`, keeping the reader's
+    /// place: the same line of revu's own (a comment's header) at or above
+    /// the top row goes to the top, and a kept search shows its match
+    /// again from there. Not laid out yet, it's built at the next draw.
+    pub(crate) fn switch_markdown(&mut self, view: markdown::View) {
+        // The Files tab follows the cursor's line, which both views share.
+        self.files.free = false;
+        let Some(pr) = self.pull_request.as_deref() else {
+            return;
+        };
+        let mut cache = self.summary.borrow_mut();
+        let Some(old) = cache.take().filter(|old| old.view != view && old.width > 0) else {
+            return;
+        };
+        let top = self.scroll.min(self.max_scroll.get());
+        let nth = old.own_rows().take_while(|&row| row <= top).count();
+        let mut new = SummaryCache::new(summary(pr, Timestamp::now(), view), view);
+        let total = new.rows(old.width).len();
+        let row = new.own_rows().nth(nth.saturating_sub(1)).unwrap_or(0);
+        *cache = Some(new);
+        drop(cache);
+        self.max_scroll
+            .set(total.saturating_sub(self.summary_height.get()));
+        self.scroll = row.min(self.max_scroll.get());
+        self.find_again_from(row);
     }
 }
 
@@ -662,8 +705,6 @@ mod tests {
         assert!(reviewers[1].starts_with("│   │ Reviewers "));
     }
 
-    /// Hostile text in every part of Markdown the Summary renders, over
-    /// two descriptions so each fits on the screen.
     #[test]
     fn m_shows_markdown_as_written_and_back() {
         let mut pr = fixtures::pull_request(42);
@@ -683,6 +724,8 @@ mod tests {
         assert!(!screen(&app).contains("raw Markdown"), "{}", screen(&app));
     }
 
+    /// Hostile text in every part of Markdown the Summary renders, both rendered and
+    /// as written, over two descriptions so each fits on the screen.
     #[test]
     fn rendered_markdown_cannot_inject_terminal_sequences() {
         let h = hostile::text;

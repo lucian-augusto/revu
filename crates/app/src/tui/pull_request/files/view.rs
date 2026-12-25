@@ -1122,7 +1122,9 @@ mod tests {
         pr.threads[0].comments[0].body = "**Bold** \\*\n  - [docs](u)".into();
         let mut app = app_with(pr.clone());
         assert!(rows(&app).join("\n").contains("│ Bold *"));
-        // Pressed on the Summary, it holds on the Files tab too.
+        // Pressed on the Summary, it holds on the Files tab too, and the
+        // view goes back to the cursor's line, which both views share.
+        screen_mut(&mut app).files.free = true;
         screen_mut(&mut app).tab = PullRequestTab::Summary;
         update(
             &mut app,
@@ -1131,6 +1133,7 @@ mod tests {
             )),
         );
         screen_mut(&mut app).tab = PullRequestTab::Files;
+        assert!(!screen_mut(&mut app).files.free);
         let shown = rows(&app).join("\n");
         assert!(shown.contains("│ **Bold** \\*"), "{shown}");
         assert!(shown.contains("│   - [docs](u)"), "{shown}");
