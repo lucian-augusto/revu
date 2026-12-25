@@ -249,6 +249,13 @@ session sends only the question; a full review sends the pull request again, as 
 working directory is emptied first, so an old diff can't be read as the new one. When everything fits in the
 message, the agent is told its folder is empty, so it doesn't spend tool uses looking.
 
+A question can be about one line of the diff (`Ask::AboutLine` with a `LineAsk`): the line's
+`path:line` and side, the commit the reviewer saw it on, up to 10 diff lines on each side of it, each cut
+at 500 characters, and the question, or none to have the line explained. The line and its diff are the
+pull request's text, so they go inside the data frame, the line marked `>>`. On a first turn that frame
+also holds the whole pull request. In a session that already has it, they are framed with tags of their
+own, with a fresh code, and only the question follows.
+
 A turn that reaches its spending limit ends `Capped`, not failed: the reviewer may let it continue
 (`Ask::Continue`), which resumes the session asking it to carry on where it stopped. Claude Code checks
 the limit between steps, so a turn can pass it by one step. What Claude Code reports a turn cost is the
@@ -368,6 +375,8 @@ no second, weaker setup.
   into `discussion.txt` the same way.
 - When a list was cut by GitHub or had items revu couldn't read (files, reviews, conversation, inline comments),
   revu says so outside the frame, in its own words, and asks the agent to say its review covers only what it got.
+- A line asked about is cleaned the same way, each diff line kept on one row, so a line break in the
+  code can't start a second row marked `>>`.
 - After the run's rules, the system prompt carries revu's **review guide** (`domain/review_guide.md`): what to
   look for by what the diff touches, the security threat model, severities, the full review's format and its
   verdicts. It is compiled in and sent on every turn, follow-ups included, rather than left as a file for the agent
