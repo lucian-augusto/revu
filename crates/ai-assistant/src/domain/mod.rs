@@ -11,4 +11,6 @@ pub use prompt::{
     AgentTurn, MAX_INLINE_DIFF_BYTES, Nonce, NonceError, Prompt, PromptError, PromptPolicy,
     ScratchFile,
 };
-pub use session::{AgentEvent, AgentSession, BeginError, Entry, SessionId, SessionIdError, Status};
+pub use session::{
+    AgentEvent, AgentSession, BeginError, Cost, Entry, SessionId, SessionIdError, Status,
+};

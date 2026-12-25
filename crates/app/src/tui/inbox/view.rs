@@ -638,7 +638,7 @@ mod tests {
         assert_eq!(row(&app), crate::tui::view::spinner(&app));
         let ended = AgentEvent::Finished {
             turns: None,
-            cost_usd: None,
+            total_usd: None,
         };
         update(
             &mut app,

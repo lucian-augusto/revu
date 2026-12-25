@@ -45,14 +45,21 @@ pub enum AgentEvent {
     Text(String),
     /// A tool it used, and on what, for the transcript.
     ToolUse { tool: String, detail: String },
-    /// It finished the turn.
+    /// It finished the turn. `total_usd` is what the session has cost so
+    /// far, as the agent reports it: Claude Code counts the turns it
+    /// resumed too, not only this one.
     Finished {
         turns: Option<u32>,
-        cost_usd: Option<f64>,
+        total_usd: Option<f64>,
     },
     /// It stopped at the turn's spending limit, `cap_usd`, before it
-    /// finished. The reviewer may let it continue ([`Ask::Continue`]).
-    Capped { cap_usd: f64 },
+    /// finished, having spent the session `total_usd` so far. The limit
+    /// is checked between steps, so a turn can go past it by one. The
+    /// reviewer may let it continue ([`Ask::Continue`]).
+    Capped {
+        cap_usd: f64,
+        total_usd: Option<f64>,
+    },
     /// The turn failed, and why.
     Failed(String),
 }
@@ -70,15 +77,26 @@ pub enum Entry {
     },
     Finished {
         turns: Option<u32>,
-        cost_usd: Option<f64>,
+        cost: Option<Cost>,
     },
     /// It stopped at the spending limit: see [`AgentSession::can_continue`].
     Capped {
         cap_usd: f64,
+        cost: Option<Cost>,
     },
     Failed(String),
     /// The reviewer stopped the turn.
     Cancelled,
+}
+
+/// What a turn cost, from the totals the agent reported.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cost {
+    /// Since the last total reported: this turn, and a stopped turn
+    /// before it, which reports nothing.
+    pub turn_usd: f64,
+    /// The whole conversation so far.
+    pub total_usd: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +121,8 @@ pub struct AgentSession {
     transcript: Vec<Entry>,
     status: Status,
     session: Option<SessionId>,
+    /// The last total the agent reported, in dollars.
+    reported_usd: f64,
 }
 
 impl Default for AgentSession {
@@ -117,6 +137,7 @@ impl AgentSession {
             transcript: Vec::new(),
             status: Status::Idle,
             session: None,
+            reported_usd: 0.0,
         }
     }
 
@@ -171,12 +192,14 @@ impl AgentSession {
             AgentEvent::ToolUse { tool, detail } => {
                 self.transcript.push(Entry::Tool { tool, detail });
             }
-            AgentEvent::Finished { turns, cost_usd } => {
-                self.transcript.push(Entry::Finished { turns, cost_usd });
+            AgentEvent::Finished { turns, total_usd } => {
+                let cost = self.cost(total_usd);
+                self.transcript.push(Entry::Finished { turns, cost });
                 self.status = Status::Idle;
             }
-            AgentEvent::Capped { cap_usd } => {
-                self.transcript.push(Entry::Capped { cap_usd });
+            AgentEvent::Capped { cap_usd, total_usd } => {
+                let cost = self.cost(total_usd);
+                self.transcript.push(Entry::Capped { cap_usd, cost });
                 self.status = Status::Idle;
             }
             AgentEvent::Failed(why) => {
@@ -184,6 +207,22 @@ impl AgentSession {
                 self.status = Status::Idle;
             }
         }
+    }
+
+    /// The turn's cost, from the session's new total. A total lower than
+    /// the last one can't be the session's: it is taken as the turn's own.
+    fn cost(&mut self, total_usd: Option<f64>) -> Option<Cost> {
+        let total_usd = total_usd.filter(|t| t.is_finite() && *t >= 0.0)?;
+        let turn_usd = if total_usd >= self.reported_usd {
+            total_usd - self.reported_usd
+        } else {
+            total_usd
+        };
+        self.reported_usd = total_usd;
+        Some(Cost {
+            turn_usd,
+            total_usd,
+        })
     }
 
     /// Stop the running turn, if there is one.
@@ -228,7 +267,7 @@ mod tests {
         session.apply(AgentEvent::Text("Looks fine.".into()));
         session.apply(AgentEvent::Finished {
             turns: Some(2),
-            cost_usd: Some(0.01),
+            total_usd: Some(0.01),
         });
         assert_eq!(session.status(), Status::Idle);
         assert_eq!(session.session(), Some(&id("s-1")));
@@ -243,7 +282,10 @@ mod tests {
                 Entry::Agent("Looks fine.".into()),
                 Entry::Finished {
                     turns: Some(2),
-                    cost_usd: Some(0.01)
+                    cost: Some(Cost {
+                        turn_usd: 0.01,
+                        total_usd: 0.01
+                    })
                 },
             ]
         );
@@ -254,6 +296,74 @@ mod tests {
         assert_eq!(
             session.transcript().last(),
             Some(&Entry::You("Why?".into()))
+        );
+    }
+
+    #[test]
+    fn each_turn_costs_what_the_total_grew_by() {
+        let mut session = AgentSession::new();
+        let turn = |session: &mut AgentSession, event: AgentEvent| {
+            session.begin(&Ask::FullReview).unwrap();
+            session.apply(event);
+            session.transcript().last().cloned()
+        };
+        let cost = |turn_usd, total_usd| {
+            Some(Cost {
+                turn_usd,
+                total_usd,
+            })
+        };
+        let finished = |total_usd| AgentEvent::Finished {
+            turns: None,
+            total_usd,
+        };
+        assert_eq!(
+            turn(
+                &mut session,
+                AgentEvent::Capped {
+                    cap_usd: 0.05,
+                    total_usd: Some(0.25),
+                }
+            ),
+            Some(Entry::Capped {
+                cap_usd: 0.05,
+                cost: cost(0.25, 0.25)
+            })
+        );
+        let Some(Entry::Finished { cost: Some(c), .. }) = turn(&mut session, finished(Some(0.75)))
+        else {
+            panic!("no cost");
+        };
+        assert_eq!((c.turn_usd, c.total_usd), (0.5, 0.75));
+        // No total, no cost; the next total still counts from the last.
+        assert_eq!(
+            turn(&mut session, finished(None)),
+            Some(Entry::Finished {
+                turns: None,
+                cost: None
+            })
+        );
+        assert_eq!(
+            turn(&mut session, finished(Some(1.0))),
+            Some(Entry::Finished {
+                turns: None,
+                cost: cost(0.25, 1.0)
+            })
+        );
+        // A total below the last is the turn's own, and counts from then.
+        assert_eq!(
+            turn(&mut session, finished(Some(0.5))),
+            Some(Entry::Finished {
+                turns: None,
+                cost: cost(0.5, 0.5)
+            })
+        );
+        assert_eq!(
+            turn(&mut session, finished(Some(f64::INFINITY))),
+            Some(Entry::Finished {
+                turns: None,
+                cost: None
+            })
         );
     }
 
@@ -276,7 +386,10 @@ mod tests {
         session.begin(&Ask::FullReview).unwrap();
         session.apply(AgentEvent::Started(id("s-1")));
         assert!(!session.can_continue(), "still working");
-        session.apply(AgentEvent::Capped { cap_usd: 1.0 });
+        session.apply(AgentEvent::Capped {
+            cap_usd: 1.0,
+            total_usd: None,
+        });
         assert_eq!(session.status(), Status::Idle);
         assert!(session.can_continue());
         assert_eq!(session.begin(&Ask::Continue), Ok(Some(id("s-1"))));
@@ -287,7 +400,7 @@ mod tests {
         // Once it finished, there is nothing left to continue.
         session.apply(AgentEvent::Finished {
             turns: None,
-            cost_usd: None,
+            total_usd: None,
         });
         assert!(!session.can_continue());
         assert_eq!(
@@ -305,7 +418,10 @@ mod tests {
     fn a_turn_capped_before_it_started_a_session_cant_be_continued() {
         let mut session = AgentSession::new();
         session.begin(&Ask::FullReview).unwrap();
-        session.apply(AgentEvent::Capped { cap_usd: 1.0 });
+        session.apply(AgentEvent::Capped {
+            cap_usd: 1.0,
+            total_usd: None,
+        });
         assert!(!session.can_continue());
     }
 
