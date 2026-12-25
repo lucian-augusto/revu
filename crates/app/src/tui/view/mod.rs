@@ -5,6 +5,7 @@
 pub mod format;
 #[cfg(test)]
 pub mod hostile;
+pub mod markdown;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};

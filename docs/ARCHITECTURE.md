@@ -402,6 +402,18 @@ sorting compares them the same way (`text::visible`), so a hidden character can'
 finds them as drawn too, so one can't hide a word from it. Each screen's tests render it with
 `view::hostile::text(marker)` in every such field, each with its own marker, and call `hostile::assert_safe` with those markers: it fails if a hostile character is drawn or a marker is missing.
 
+**Markdown.** Descriptions and comments on the Summary are rendered by `view::markdown` (with
+`pulldown-cmark`): headings and bold in bold, italics, code in yellow, lists and quotes with their marks
+(`•`, `1.`, `▎`), nested at most 8 deep and in at most half the width. Every piece of text still goes
+through `plain`, and every row still starts with the gutter, so a Markdown heading can't pass for one of
+revu's own (it is never drawn in their colour). **Nothing GitHub hides is hidden**, as it may carry text
+meant for the AI rather than the reviewer: raw HTML and its comments, link titles, link definitions and a
+code block's info string are all shown as written. A link shows where it goes, as `text (url)`, and is
+never a terminal hyperlink (OSC 8), so its text can't hide its target; an image is shown as
+`[image: alt] (url)` and never fetched. A URL is shown as a browser would send it (`url::Url`), so a
+look-alike letter in its host shows as `xn--…`, and cut past 200 characters. Line breaks stay as written
+and tables stay as text.
+
 ### Where the code lives
 
 The TUI follows the Elm architecture: `update(&mut App, Msg) -> Vec<Effect>` changes the state and
@@ -417,7 +429,8 @@ crates/app/src/tui/
 ├── update.rs       messages, and the keys every screen shares (Ctrl+C, ?, help);
 │                   the rest go to the screen shown
 ├── view/           what every screen draws with: status bar, help popup, spinner,
-│                   `format` (untrusted text) and `hostile` (its test helper)
+│                   `format` (untrusted text), `markdown` (other people's Markdown)
+│                   and `hostile` (their test helper)
 ├── search.rs       the search box (`/`) and finding its text, for every screen
 ├── assistant/      the AI assistant's conversations, one per PR (mod.rs: turns, stop, close),
 │                   and the Assistant tab: keys.rs · view.rs (transcript, question line)

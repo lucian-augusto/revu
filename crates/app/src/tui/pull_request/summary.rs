@@ -15,6 +15,7 @@ use super::PullRequestScreen;
 use crate::tui::search::{self, Needle, mark_line, row_text};
 use crate::tui::view::ACCENT;
 use crate::tui::view::format::{self, plain};
+use crate::tui::view::markdown;
 
 pub(super) fn draw_summary(
     frame: &mut Frame,
@@ -79,10 +80,13 @@ pub enum Piece {
     /// revu's own line. Cut at the edge, never wrapped, so the other
     /// people's words inside it (a login, a branch) can't start a row.
     Own(Line<'static>),
-    /// One line of other people's text, already cleaned. Every row it wraps
-    /// to starts with the gutter, which their text can't produce or remove,
-    /// so it can't pass for one of revu's own lines.
-    Quoted { indent: &'static str, text: String },
+    /// One line of other people's Markdown, rendered and cleaned. Every
+    /// row it wraps to starts with the gutter, which their text can't
+    /// produce or remove, so it can't pass for one of revu's own lines.
+    Quoted {
+        indent: &'static str,
+        block: markdown::Block,
+    },
 }
 
 /// The Summary of a loaded pull request, kept between draws.
@@ -147,7 +151,7 @@ impl SummaryCache {
 fn piece_rows(piece: &Piece, width: usize) -> Vec<Line<'static>> {
     match piece {
         Piece::Own(line) => vec![line.clone()],
-        Piece::Quoted { indent, text } => format::quote(indent, text, width),
+        Piece::Quoted { indent, block } => markdown::rows(indent, block, width),
     }
 }
 
@@ -316,14 +320,11 @@ fn heading(text: &str) -> Line<'static> {
     Line::from(format!(" {text}")).fg(ACCENT).bold()
 }
 
-/// Other people's text, one piece per line of it. `plain` drops line
-/// breaks with every other control character, so lines are split first;
-/// tabs become spaces rather than vanish.
+/// Other people's text, rendered as Markdown: one piece per line of it.
 fn quoted(text: &str, indent: &'static str) -> impl Iterator<Item = Piece> {
-    text.lines().map(move |line| Piece::Quoted {
-        indent,
-        text: plain(&line.replace('\t', "    ")),
-    })
+    markdown::render(text)
+        .into_iter()
+        .map(move |block| Piece::Quoted { indent, block })
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {
@@ -444,7 +445,7 @@ mod tests {
                 "✓ approved",
                 "mona (member) · 2h ago",
                 "Why:",
-                "   │     bursts hit the API.",
+                "   │ bursts hit the API.",
                 "Conversation (2)",
                 "bo (contributor) · 5h ago",
                 "Does this cover webhooks?",
@@ -645,7 +646,44 @@ mod tests {
             .collect();
         assert_eq!(reviewers.len(), 2, "{shown}");
         assert!(reviewers[0].starts_with("│ Reviewers "));
-        assert!(reviewers[1].starts_with("│   │  Reviewers "));
+        assert!(reviewers[1].starts_with("│   │ Reviewers "));
+    }
+
+    /// Hostile text in every part of Markdown the Summary renders, over
+    /// two descriptions so each fits on the screen.
+    #[test]
+    fn rendered_markdown_cannot_inject_terminal_sequences() {
+        let h = hostile::text;
+        let shown = |body: String, markers: &[&str]| {
+            let mut pr = fixtures::pull_request(42);
+            pr.details.body = body;
+            pr.conversation.clear();
+            pr.reviews.clear();
+            hostile::assert_safe(&buffer(&app_with(Some(pr))), markers);
+        };
+        shown(
+            format!(
+                "# {}\n\n*{}* `{}`\n\n[{}](https://x.example/ \"{}\")\n\n![{}](https://x.example/i.png)",
+                h("«m1»"),
+                h("«m2»"),
+                h("«m3»"),
+                h("«m4»"),
+                h("«m5»"),
+                h("«m6»"),
+            ),
+            &["«m1»", "«m2»", "«m3»", "«m4»", "«m5»", "«m6»"],
+        );
+        shown(
+            format!(
+                "<!-- {} -->\n\n```{}\ncode\n```\n\n> {}\n\n- {}\n\n[d]: https://x.example/ \"{}\"",
+                h("«m7»"),
+                h("«m8»"),
+                h("«m9»"),
+                h("«mA»"),
+                h("«mB»"),
+            ),
+            &["«m7»", "«m8»", "«m9»", "«mA»", "«mB»"],
+        );
     }
 
     /// Every piece of other people's text on the Summary.

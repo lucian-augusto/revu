@@ -37,6 +37,8 @@ getrandom = "0.4"
 # UTC timestamps only: no time-zone database.
 jiff = { version = "1", default-features = false, features = ["std", "serde"] }
 open = "5"
+# Other people's Markdown, drawn on screen; no HTML output.
+pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
 # The parts of ratatui a widget needs; the same version ratatui 0.30 uses.
 ratatui-core = "0.1"
