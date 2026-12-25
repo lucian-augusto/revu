@@ -1,0 +1,513 @@
+//! Against real repositories, made in temporary folders with the `git` on
+//! `PATH`: each test builds the commits it reads with git's plumbing, so a
+//! path can hold what a PR author could put there.
+
+use std::ffi::OsString;
+use std::ops::ControlFlow;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use tempfile::TempDir;
+
+use super::*;
+
+/// The environment for the tests' git, and for revu's: the reviewer's
+/// config is a file of the test's own.
+fn test_env(home: &Path) -> Vec<(OsString, OsString)> {
+    let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
+        .filter(|(k, _)| {
+            let k = k.to_string_lossy();
+            ["PATH", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR"]
+                .iter()
+                .any(|kept| k.eq_ignore_ascii_case(kept))
+        })
+        .collect();
+    env.push(("HOME".into(), home.into()));
+    env.push(("USERPROFILE".into(), home.into()));
+    env.push(("XDG_CONFIG_HOME".into(), home.join("xdg").into()));
+    env
+}
+
+/// A repository in a folder of its own, with a home folder beside it.
+struct Repo {
+    root: TempDir,
+}
+
+impl Repo {
+    fn new() -> Self {
+        let root = TempDir::new().unwrap();
+        std::fs::create_dir(root.path().join("home")).unwrap();
+        std::fs::create_dir(root.path().join("repo")).unwrap();
+        let repo = Self { root };
+        repo.git(&["init", "-q"]);
+        repo
+    }
+
+    fn home(&self) -> std::path::PathBuf {
+        self.root.path().join("home")
+    }
+
+    fn dir(&self) -> std::path::PathBuf {
+        self.root.path().join("repo")
+    }
+
+    fn checkout(&self) -> GitCheckout {
+        GitCheckout::with(self.dir(), test_env(&self.home()))
+    }
+
+    /// Run git here; what it printed, trimmed.
+    fn git(&self, args: &[&str]) -> String {
+        self.git_in(&self.dir(), args, b"")
+    }
+
+    fn git_in(&self, dir: &Path, args: &[&str], input: &[u8]) -> String {
+        let mut child = Command::new("git")
+            .env_clear()
+            .envs(test_env(&self.home()))
+            .current_dir(dir)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "init.defaultBranch=main",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "protocol.file.allow=always",
+            ])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn blob(&self, contents: &[u8]) -> String {
+        self.git_in(&self.dir(), &["hash-object", "-w", "--stdin"], contents)
+    }
+
+    /// A commit of exactly `entries` (mode, id, path), after `parent`.
+    fn commit(
+        &self,
+        entries: &[(&str, &str, &[u8])],
+        parent: Option<&str>,
+        message: &str,
+    ) -> String {
+        self.git(&["read-tree", "--empty"]);
+        let mut info = Vec::new();
+        for (mode, id, path) in entries {
+            info.extend_from_slice(format!("{mode} {id}\t").as_bytes());
+            info.extend_from_slice(path);
+            info.push(0);
+        }
+        self.git_in(&self.dir(), &["update-index", "-z", "--index-info"], &info);
+        let tree = self.git(&["write-tree"]);
+        let mut args = vec!["commit-tree", &tree, "-m", message];
+        if let Some(parent) = parent {
+            args.extend(["-p", parent]);
+        }
+        self.git(&args)
+    }
+}
+
+fn sha(hex: &str) -> CommitSha {
+    CommitSha::new(hex).unwrap()
+}
+
+/// Every file's contents, by path.
+fn read_all(
+    checkout: &GitCheckout,
+    commit: &CommitSha,
+    entries: &[TreeEntry],
+) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut got = Vec::new();
+    checkout
+        .read(commit, entries, &mut |entry, contents| {
+            got.push((entry.path.clone(), contents));
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+    got
+}
+
+#[test]
+fn a_tree_lists_files_links_and_submodules_with_their_paths_as_bytes() {
+    let repo = Repo::new();
+    let text = repo.blob(b"fn main() {}\n");
+    let script = repo.blob(b"#!/bin/sh\n");
+    let link = repo.blob(b"../../../.ssh/id_ed25519");
+    let other = repo.commit(&[], None, "another repository's commit");
+    let head = repo.commit(
+        &[
+            ("100644", &text, b"src/main.rs"),
+            ("100755", &script, b"run.sh"),
+            ("120000", &link, b"key"),
+            ("160000", &other, b"vendor/lib"),
+            // What a PR author can name a file: none of it is cleaned here.
+            ("100644", &text, b"line\nbreak"),
+            ("100644", &text, b"-rf"),
+            ("100644", &text, b"not\xffutf8"),
+        ],
+        None,
+        "files",
+    );
+    let tree = repo.checkout().tree(&sha(&head), 100).unwrap();
+    assert!(!tree.more);
+    let listed: Vec<(&[u8], EntryKind, u64)> = tree
+        .entries
+        .iter()
+        .map(|e| (e.path.as_slice(), e.kind, e.size))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (&b"-rf"[..], EntryKind::File, 13),
+            (b"key", EntryKind::Symlink, 24),
+            (b"line\nbreak", EntryKind::File, 13),
+            (b"not\xffutf8", EntryKind::File, 13),
+            (b"run.sh", EntryKind::Executable, 10),
+            (b"src/main.rs", EntryKind::File, 13),
+            (b"vendor/lib", EntryKind::Submodule, 0),
+        ]
+    );
+    assert_eq!(tree.entries[5].id.as_str(), text);
+}
+
+#[test]
+fn a_tree_stops_at_its_limit_and_says_there_is_more() {
+    let repo = Repo::new();
+    let blob = repo.blob(b"x");
+    let head = repo.commit(
+        &[
+            ("100644", &blob, b"a"),
+            ("100644", &blob, b"b"),
+            ("100644", &blob, b"c"),
+        ],
+        None,
+        "three",
+    );
+    let checkout = repo.checkout();
+    let tree = checkout.tree(&sha(&head), 2).unwrap();
+    assert!(tree.more);
+    assert_eq!(tree.entries.len(), 2);
+    let tree = checkout.tree(&sha(&head), 3).unwrap();
+    assert!(!tree.more, "exactly the limit is all of it");
+    assert_eq!(tree.entries.len(), 3);
+}
+
+#[test]
+fn files_are_read_in_order_and_each_can_stop() {
+    let repo = Repo::new();
+    let one = repo.blob(b"one\n");
+    let two = repo.blob(b"two\nlines\n");
+    let empty = repo.blob(b"");
+    let binary = repo.blob(b"\0\x01\x02\n\n");
+    let head = repo.commit(
+        &[
+            ("100644", &one, b"a"),
+            ("100644", &two, b"b"),
+            ("100644", &empty, b"c"),
+            ("100755", &binary, b"d"),
+            ("100644", &one, b"e"),
+        ],
+        None,
+        "five",
+    );
+    let checkout = repo.checkout();
+    let commit = sha(&head);
+    let tree = checkout.tree(&commit, 100).unwrap();
+    let got = read_all(&checkout, &commit, &tree.entries);
+    let expected: Vec<(Vec<u8>, Vec<u8>)> = [
+        (&b"a"[..], &b"one\n"[..]),
+        (b"b", b"two\nlines\n"),
+        (b"c", b""),
+        (b"d", b"\0\x01\x02\n\n"),
+        (b"e", b"one\n"),
+    ]
+    .iter()
+    .map(|(p, c)| (p.to_vec(), c.to_vec()))
+    .collect();
+    assert_eq!(got, expected);
+
+    // Some of them, in the order asked.
+    let some = [tree.entries[3].clone(), tree.entries[0].clone()];
+    let got = read_all(&checkout, &commit, &some);
+    assert_eq!(got[0].0, b"d");
+    assert_eq!(got[1].0, b"a");
+
+    let mut seen = 0;
+    checkout
+        .read(&commit, &tree.entries, &mut |_, _| {
+            seen += 1;
+            if seen == 2 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .unwrap();
+    assert_eq!(seen, 2);
+    checkout
+        .read(&commit, &[], &mut |_, _| panic!("nothing to read"))
+        .unwrap();
+}
+
+#[test]
+fn a_link_or_a_submodule_has_no_contents_to_read() {
+    let repo = Repo::new();
+    let link = repo.blob(b"/etc/passwd");
+    let other = repo.commit(&[], None, "other");
+    let head = repo.commit(
+        &[("120000", &link, b"link"), ("160000", &other, b"sub")],
+        None,
+        "links",
+    );
+    let checkout = repo.checkout();
+    let commit = sha(&head);
+    let tree = checkout.tree(&commit, 100).unwrap();
+    for entry in &tree.entries {
+        let read = checkout.read(&commit, std::slice::from_ref(entry), &mut |_, _| {
+            panic!("read {:?}", entry.kind)
+        });
+        assert!(
+            matches!(&read, Err(CheckoutError::Git(why)) if why.contains("only files")),
+            "{read:?}"
+        );
+    }
+}
+
+#[test]
+fn a_commit_the_clone_lacks_is_said_so() {
+    let repo = Repo::new();
+    let base = repo.commit(&[], None, "base");
+    let checkout = repo.checkout();
+    let absent = sha("0123456789abcdef0123456789abcdef01234567");
+    assert_eq!(checkout.has_commit(&sha(&base)), Ok(true));
+    assert_eq!(checkout.has_commit(&absent), Ok(false));
+    assert_eq!(
+        checkout.tree(&absent, 10),
+        Err(CheckoutError::MissingCommit(absent.clone()))
+    );
+    assert_eq!(
+        checkout.log(&absent, &sha(&base), 10),
+        Err(CheckoutError::MissingCommit(absent.clone()))
+    );
+    assert_eq!(
+        checkout.log(&sha(&base), &absent, 10),
+        Err(CheckoutError::MissingCommit(absent.clone()))
+    );
+    // A blob isn't a commit.
+    let blob = repo.blob(b"x");
+    assert_eq!(checkout.has_commit(&sha(&blob)), Ok(false));
+    assert_eq!(
+        CheckoutError::MissingCommit(absent).to_string(),
+        "The checkout doesn't have commit 0123456."
+    );
+}
+
+#[test]
+fn a_folder_outside_any_repository_is_said_so() {
+    let repo = Repo::new();
+    let elsewhere = repo.root.path().join("home");
+    let checkout = GitCheckout::with(&elsewhere, test_env(&repo.home()));
+    let any = sha("0123456789abcdef0123456789abcdef01234567");
+    assert_eq!(
+        checkout.has_commit(&any),
+        Err(CheckoutError::NotARepository(
+            elsewhere.display().to_string()
+        ))
+    );
+    assert!(matches!(
+        checkout.tree(&any, 10),
+        Err(CheckoutError::NotARepository(_))
+    ));
+}
+
+#[test]
+fn the_log_lists_the_pull_requests_commits_newest_first() {
+    let repo = Repo::new();
+    let base = repo.commit(&[], None, "base");
+    let first = repo.commit(&[], Some(&base), "first\n\nwith a body\nof two lines");
+    let second = repo.commit(&[], Some(&first), "second");
+    let checkout = repo.checkout();
+    let log = checkout.log(&sha(&base), &sha(&second), 10).unwrap();
+    let got: Vec<(&str, &str, &str)> = log
+        .iter()
+        .map(|c| (c.sha.as_str(), c.author.as_str(), c.message.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (second.as_str(), "Test", "second"),
+            (first.as_str(), "Test", "first\n\nwith a body\nof two lines"),
+        ]
+    );
+    assert!(log[0].date.contains('T'), "{}", log[0].date);
+    let log = checkout.log(&sha(&base), &sha(&second), 1).unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].sha.as_str(), second);
+    assert_eq!(
+        checkout.log(&sha(&second), &sha(&second), 10),
+        Ok(Vec::new())
+    );
+}
+
+#[test]
+fn a_partial_clone_isnt_filled_from_the_network() {
+    let source = Repo::new();
+    let blob = source.blob(b"only in the source\n");
+    let head = source.commit(&[("100644", &blob, b"file")], None, "one");
+    source.git(&["update-ref", "refs/heads/main", &head]);
+    source.git(&["config", "uploadpack.allowFilter", "true"]);
+    // `file:///C:/…` on Windows, `file:///tmp/…` elsewhere.
+    let path = source.dir().display().to_string().replace('\\', "/");
+    let url = format!(
+        "file://{}{path}",
+        if path.starts_with('/') { "" } else { "/" }
+    );
+    let clone = source.root.path().join("clone");
+    source.git_in(
+        source.root.path(),
+        &[
+            "clone",
+            "-q",
+            "--no-checkout",
+            "--filter=blob:none",
+            &url,
+            "clone",
+        ],
+        b"",
+    );
+    let checkout = GitCheckout::with(&clone, test_env(&source.home()));
+    let commit = sha(&head);
+    assert_eq!(checkout.has_commit(&commit), Ok(true));
+    // Listing it would need the file's size.
+    assert_eq!(
+        checkout.tree(&commit, 10),
+        Err(CheckoutError::MissingObjects(commit.clone()))
+    );
+    // Reading it, from an entry listed elsewhere.
+    let entry = TreeEntry {
+        path: b"file".to_vec(),
+        kind: EntryKind::File,
+        size: 19,
+        id: ObjectId::new(&blob).unwrap(),
+    };
+    let read = checkout.read(&commit, std::slice::from_ref(&entry), &mut |_, _| {
+        panic!("the file was fetched")
+    });
+    assert_eq!(read, Err(CheckoutError::MissingObjects(commit.clone())));
+
+    // A git older than `GIT_NO_LAZY_FETCH` tries to fetch, and the
+    // transport is refused: the same answer.
+    let mut old = checkout.clone();
+    old.env.retain(|(k, _)| k != "GIT_NO_LAZY_FETCH");
+    assert_eq!(
+        old.tree(&commit, 10),
+        Err(CheckoutError::MissingObjects(commit.clone()))
+    );
+    let read = old.read(&commit, &[entry], &mut |_, _| {
+        panic!("the file was fetched")
+    });
+    assert_eq!(read, Err(CheckoutError::MissingObjects(commit)));
+
+    // Still missing: nothing was fetched.
+    let mut check = Command::new("git");
+    check
+        .env_clear()
+        .envs(test_env(&source.home()))
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .current_dir(&clone)
+        .args(["-c", "protocol.allow=never", "cat-file", "-e", &blob])
+        .stderr(Stdio::null());
+    assert!(!check.status().unwrap().success(), "the file was fetched");
+}
+
+#[test]
+fn git_variables_in_revus_environment_dont_reach_git() {
+    let repo = Repo::new();
+    let other = Repo::new();
+    let theirs = other.commit(&[], None, "the other repository's");
+    let mut env = test_env(&repo.home());
+    env.push(("GIT_DIR".into(), other.dir().join(".git").into()));
+    env.push((
+        "GIT_CONFIG_PARAMETERS".into(),
+        "'protocol.allow'='always'".into(),
+    ));
+    env.push(("GIT_NO_LAZY_FETCH".into(), "0".into()));
+    let checkout = GitCheckout::with(repo.dir(), env.clone());
+    assert_eq!(checkout.has_commit(&sha(&theirs)), Ok(false));
+
+    let passed = super::env(&env);
+    let names: Vec<String> = passed
+        .iter()
+        .map(|(k, _)| k.to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !names
+            .iter()
+            .any(|n| n == "GIT_DIR" || n == "GIT_CONFIG_PARAMETERS"),
+        "{names:?}"
+    );
+    assert!(
+        passed.contains(&("GIT_NO_LAZY_FETCH".into(), "1".into())),
+        "{passed:?}"
+    );
+    assert_eq!(
+        names.iter().filter(|n| *n == "GIT_NO_LAZY_FETCH").count(),
+        1
+    );
+}
+
+#[test]
+fn git_starts_from_an_empty_environment() {
+    // Cargo gives every test its own variables: none may reach git. An
+    // alias that prints the environment shows what git got.
+    assert!(std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("CARGO")));
+    let repo = Repo::new();
+    let checkout = GitCheckout::new(repo.dir());
+    let out = checkout
+        .command(&["-c", "alias.show-env=!env", "show-env"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let env = String::from_utf8_lossy(&out.stdout);
+    assert!(!env.lines().any(|l| l.starts_with("CARGO")), "{env}");
+    assert!(env.lines().any(|l| l == "GIT_NO_LAZY_FETCH=1"), "{env}");
+}
+
+#[test]
+fn every_call_is_offline_and_runs_nothing_else() {
+    let args = arguments(&["log"]);
+    assert_eq!(args[0], "--no-pager");
+    assert_eq!(args.last(), Some(&"log"));
+    let configs: Vec<&str> = args
+        .windows(2)
+        .filter(|w| w[0] == "-c")
+        .map(|w| w[1])
+        .collect();
+    for needed in [
+        "protocol.allow=never",
+        "core.fsmonitor=false",
+        "log.showSignature=false",
+        "safe.bareRepository=explicit",
+    ] {
+        assert!(configs.contains(&needed), "{needed} in {configs:?}");
+    }
+    assert!(configs.iter().any(|c| c.starts_with("core.hooksPath=")));
+}
