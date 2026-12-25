@@ -16,6 +16,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Padding, Paragraph};
 use revu_ai_assistant::domain::{AgentSession, Cost, Entry, Status as AgentStatus};
 use revu_editor::EditorView;
+use revu_kernel::DiffSide;
 use revu_pull_requests::domain::PullRequest;
 
 use super::Conversation;
@@ -61,6 +62,10 @@ pub fn draw(
         (true, true) => {
             "The assistant is working: type your next question, and send it when it's done"
         }
+        (true, false) if tab.about.is_some() => {
+            "Type a question about the line, or press Enter with nothing typed to have it \
+             explained · Backspace: not about the line"
+        }
         (true, false) => {
             "Type a question, or press Enter with nothing typed to review the whole pull request"
         }
@@ -72,8 +77,24 @@ pub fn draw(
     } else {
         Style::new().dark_gray()
     };
+    // The line asked about, by its path: the pull request's text, cleaned.
+    let title = match &tab.about {
+        Some(about) => {
+            let anchor = about.anchor();
+            let side = match anchor.side {
+                DiffSide::Right => "",
+                DiffSide::Left => " (old)",
+            };
+            format!(
+                " Ask about {}:{}{side} ",
+                plain_start(&anchor.path, usize::from(line.width).saturating_sub(24)),
+                anchor.line
+            )
+        }
+        None => " Ask ".to_owned(),
+    };
     let ask = Block::bordered()
-        .title(" Ask ")
+        .title(title)
         .border_style(border)
         .padding(Padding::horizontal(1));
     let mut editor = EditorView::new(&tab.line).placeholder(placeholder, Style::new().dark_gray());
@@ -553,5 +574,54 @@ mod tests {
         );
         press(&mut app, KeyCode::Char('G'));
         assert!(screen(&app).contains("paragraph 40"));
+    }
+
+    #[test]
+    fn the_line_asked_about_names_the_box_and_its_path_is_drawn_clean() {
+        let mut app = crate::tui::fixtures::files_app();
+        crate::tui::fixtures::pr_screen(&mut app)
+            .pull_request
+            .as_mut()
+            .unwrap()
+            .files[0]
+            .path = format!("src/{}", hostile::text("«pa»"));
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        press(&mut app, KeyCode::Char('A'));
+        let shown = screen(&app);
+        assert!(shown.contains(" Ask about src/"), "{shown}");
+        assert!(shown.contains("«pa»"), "{shown}");
+        assert!(
+            shown.contains("Type a question about the line, or press Enter with nothing typed"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("Backspace, empty not about the line"),
+            "{shown}"
+        );
+        hostile::assert_safe(&buffer(&app), &["«pa»"]);
+
+        // Sent, it's named in the transcript, cleaned too.
+        press(&mut app, KeyCode::Enter);
+        let shown = screen(&app);
+        assert!(shown.contains(":13: explain it."), "{shown}");
+        assert!(shown.contains(" Ask "), "{shown}");
+        assert!(!shown.contains(" Ask about"), "{shown}");
+        hostile::assert_safe(&buffer(&app), &["«pa»"]);
+    }
+
+    #[test]
+    fn an_old_line_says_so_in_the_box() {
+        let mut app = crate::tui::fixtures::files_app();
+        for _ in 0..2 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        press(&mut app, KeyCode::Char('A'));
+        let shown = screen(&app);
+        assert!(
+            shown.contains(" Ask about src/limits.rs:13 (old) "),
+            "{shown}"
+        );
     }
 }

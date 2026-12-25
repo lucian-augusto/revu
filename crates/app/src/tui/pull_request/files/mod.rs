@@ -208,23 +208,55 @@ impl PullRequestScreen {
     /// added or unchanged line on the new side, a removed one on the old.
     /// `Err` says why there is none to comment on.
     pub fn cursor_anchor(&self) -> Result<LineAnchor, &'static str> {
-        let file = self
-            .selected_file()
-            .ok_or("There is no file to comment on.")?;
+        match self.cursor_line() {
+            Ok((path, lines, at)) => Ok(anchor(path, &lines[at])),
+            Err(NoLine::File) => Err("There is no file to comment on."),
+            Err(NoLine::Diff) => {
+                Err("This file has no diff to comment on here: o opens it on GitHub.")
+            }
+            Err(NoLine::Header) => Err("Move to a line to comment on it: this is a hunk's header."),
+        }
+    }
+
+    /// The line under the cursor and the diff around it, for a question
+    /// about it: where it is, the hunk's lines before it, the line, and
+    /// the hunk's lines after it, each with its sign (`+`, `-`, ` `). `Err`
+    /// says why there is none to ask about.
+    pub fn cursor_excerpt(&self) -> Result<Excerpt, &'static str> {
+        match self.cursor_line() {
+            Ok((path, lines, at)) => Ok(Excerpt {
+                anchor: anchor(path, &lines[at]),
+                before: lines[..at].iter().map(signed).collect(),
+                line: signed(&lines[at]),
+                after: lines[at + 1..].iter().map(signed).collect(),
+            }),
+            Err(NoLine::File) => Err("There is no file to ask about."),
+            Err(NoLine::Diff) => {
+                Err("This file has no diff to ask about here: o opens it on GitHub.")
+            }
+            Err(NoLine::Header) => Err("Move to a line to ask about it: this is a hunk's header."),
+        }
+    }
+
+    /// The selected file's path, the lines of the hunk under the cursor,
+    /// and which of them the cursor is on.
+    fn cursor_line(&self) -> Result<(&str, &[DiffLine], usize), NoLine> {
+        let file = self.selected_file().ok_or(NoLine::File)?;
         let FileDiff::Parsed(patch) = &file.diff else {
-            return Err("This file has no diff to comment on here: o opens it on GitHub.");
+            return Err(NoLine::Diff);
         };
-        let line = line_at(patch, self.files.cursor)
-            .ok_or("Move to a line to comment on it: this is a hunk's header.")?;
-        let (side, line) = match line.kind {
-            LineKind::Added { new } | LineKind::Context { new, .. } => (DiffSide::Right, new),
-            LineKind::Removed { old } => (DiffSide::Left, old),
-        };
-        Ok(LineAnchor {
-            path: file.path.clone(),
-            line,
-            side,
-        })
+        let mut index = self.files.cursor;
+        for hunk in &patch.hunks {
+            if index == 0 {
+                return Err(NoLine::Header);
+            }
+            index -= 1;
+            if index < hunk.lines.len() {
+                return Ok((&file.path, &hunk.lines, index));
+            }
+            index -= hunk.lines.len();
+        }
+        Err(NoLine::Header)
     }
 
     /// Half the diff's height, at least one row, for Ctrl+d / Ctrl+u.
@@ -233,6 +265,47 @@ impl PullRequestScreen {
             .unwrap_or(1)
             .max(1)
     }
+}
+
+/// The line under the cursor and the diff around it: see
+/// [`PullRequestScreen::cursor_excerpt`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Excerpt {
+    pub anchor: LineAnchor,
+    pub before: Vec<String>,
+    pub line: String,
+    pub after: Vec<String>,
+}
+
+/// Why there is no line under the cursor.
+enum NoLine {
+    File,
+    Diff,
+    Header,
+}
+
+/// Where `line` of `path` is, as GitHub places a comment on it: an added
+/// or unchanged line on the new side, a removed one on the old.
+fn anchor(path: &str, line: &DiffLine) -> LineAnchor {
+    let (side, line) = match line.kind {
+        LineKind::Added { new } | LineKind::Context { new, .. } => (DiffSide::Right, new),
+        LineKind::Removed { old } => (DiffSide::Left, old),
+    };
+    LineAnchor {
+        path: path.to_owned(),
+        line,
+        side,
+    }
+}
+
+/// A diff line as the diff shows it, its sign first.
+fn signed(line: &DiffLine) -> String {
+    let sign = match line.kind {
+        LineKind::Added { .. } => '+',
+        LineKind::Removed { .. } => '-',
+        LineKind::Context { .. } => ' ',
+    };
+    format!("{sign}{}", line.text)
 }
 
 /// The line at cursor `index`, which counts each hunk's header and lines

@@ -159,10 +159,10 @@ pub const FILES_HINTS: &[(&str, &str)] = &[
     ("j/k", "line"),
     ("n/p", "file"),
     ("c", "draft"),
+    ("A", "ask AI"),
     ("R", "reply"),
     ("h", "comments"),
     ("/", "search"),
-    ("Tab", "assistant"),
     ("?", "help"),
     ("q", "back"),
 ];
@@ -197,6 +197,7 @@ pub const FILES_HELP: &[(&str, &str)] = &[
     ("n / N", "next / previous match, once kept"),
     ("f", "show or hide the file list"),
     ("c", "write or edit a draft on this line"),
+    ("A", "ask the assistant about this line"),
     ("d", "delete your draft on this line"),
     ("D", "delete all your drafts here"),
     ("R", "reply here, else to one at the top"),
@@ -233,11 +234,19 @@ pub const ASSISTANT_TYPING_HINTS: &[(&str, &str)] = &[
     ("Esc", "leave the line, keeping the text"),
 ];
 
+/// The keys in the status bar while writing a question about a line.
+pub const ASSISTANT_LINE_TYPING_HINTS: &[(&str, &str)] = &[
+    ("Enter", "send (nothing typed: explain the line)"),
+    ("Backspace, empty", "not about the line"),
+    ("Esc", "leave, keeping the text"),
+];
+
 /// Every key of the *Assistant* tab, for the help popup.
 pub const ASSISTANT_HELP: &[(&str, &str)] = &[
     ("Enter, i", "write a question"),
     ("Enter (writing)", "send it; empty: review it all"),
     ("Esc (writing)", "leave the line, keeping the text"),
+    ("Backspace (empty)", "no longer about the line from A"),
     ("Enter (at the cap)", "let the turn go on"),
     ("Esc (at the cap)", "leave it there"),
     ("Esc, Esc", "stop the assistant"),
