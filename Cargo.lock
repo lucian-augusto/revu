@@ -2049,6 +2049,7 @@ dependencies = [
 name = "revu-ai-assistant"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.4",
  "revu-kernel",
  "serde_json",
  "tempfile",

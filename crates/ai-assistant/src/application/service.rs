@@ -1,6 +1,5 @@
-use std::hash::{BuildHasher, RandomState};
+use std::fmt::Write;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use tokio::sync::mpsc;
 
@@ -13,7 +12,7 @@ use crate::port::outbound::ReviewAgent;
 /// Builds each turn's prompt and hands it to the agent.
 pub struct AssistantService {
     agent: Arc<dyn ReviewAgent>,
-    nonces: Box<dyn Fn() -> Nonce + Send + Sync>,
+    nonces: Box<dyn Fn() -> Result<Nonce, AssistError> + Send + Sync>,
 }
 
 impl std::fmt::Debug for AssistantService {
@@ -33,20 +32,24 @@ impl AssistantService {
     /// Codes for the data tags from `nonces` instead of at random: for
     /// tests.
     pub fn with_nonces(mut self, nonces: impl Fn() -> Nonce + Send + Sync + 'static) -> Self {
-        self.nonces = Box::new(nonces);
+        self.nonces = Box::new(move || Ok(nonces()));
         self
     }
 }
 
-/// A code the pull request can't guess: 128 bits from the standard
-/// library's randomly keyed hasher, which is seeded from the operating
-/// system. It only has to stay unknown to the text being framed, which is
-/// written before the code exists and never sees it.
-fn random_nonce() -> Nonce {
-    let now = SystemTime::now();
-    let a = RandomState::new().hash_one(now);
-    let b = RandomState::new().hash_one((a, now));
-    Nonce::parse(&format!("{a:016x}{b:016x}")).expect("32 hex digits")
+/// A code the pull request can't guess: 128 bits from the operating
+/// system's random source. It only has to stay unknown to the text being
+/// framed, which is written before the code exists and never sees it. If
+/// that source fails, no turn starts: there is no weaker one to fall back on.
+fn random_nonce() -> Result<Nonce, AssistError> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|e| AssistError::Start(format!("the system's random source failed: {e}")))?;
+    let mut hex = String::with_capacity(32);
+    for byte in bytes {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(Nonce::parse(&hex).expect("32 hex digits"))
 }
 
 impl AssistReview for AssistantService {
@@ -62,7 +65,7 @@ impl AssistReview for AssistantService {
             (Ask::Continue, None) => return Err(AssistError::NothingToContinue),
             // A full review always brings the pull request again, as it
             // may have changed.
-            _ => PromptPolicy::first_turn(context, ask, &(self.nonces)())?,
+            _ => PromptPolicy::first_turn(context, ask, &(self.nonces)()?)?,
         };
         self.agent.run(AgentTurn { prompt, resume })
     }
@@ -190,7 +193,33 @@ mod tests {
 
     #[test]
     fn codes_differ_every_time() {
-        let codes: std::collections::HashSet<_> = (0..100).map(|_| random_nonce()).collect();
+        let codes: std::collections::HashSet<_> =
+            (0..100).map(|_| random_nonce().unwrap()).collect();
         assert_eq!(codes.len(), 100);
+    }
+
+    #[test]
+    fn each_review_gets_a_fresh_code() {
+        let agent = Arc::new(FakeAgent::default());
+        let assistant = AssistantService::new(agent.clone());
+        assistant.ask(&context(), &Ask::FullReview, None).unwrap();
+        assistant.ask(&context(), &Ask::FullReview, None).unwrap();
+        let turns = agent.turns.lock().unwrap();
+        // The same pull request twice: only the code can tell them apart.
+        assert_ne!(turns[0].prompt, turns[1].prompt);
+    }
+
+    #[test]
+    fn without_a_code_no_turn_starts() {
+        let agent = Arc::new(FakeAgent::default());
+        let assistant = AssistantService {
+            agent: agent.clone(),
+            nonces: Box::new(|| Err(AssistError::Start("no randomness".into()))),
+        };
+        assert_eq!(
+            assistant.ask(&context(), &Ask::FullReview, None).err(),
+            Some(AssistError::Start("no randomness".into()))
+        );
+        assert!(agent.turns.lock().unwrap().is_empty());
     }
 }
