@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+getrandom.workspace = true
 revu-kernel.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

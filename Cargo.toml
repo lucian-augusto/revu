@@ -32,6 +32,8 @@ async-trait = "0.1"
 crossterm = { version = "0.29", features = ["event-stream"] }
 dirs = "7"
 futures = "0.3"
+# The operating system's random source, for codes text can't guess.
+getrandom = "0.4"
 # UTC timestamps only: no time-zone database.
 jiff = { version = "1", default-features = false, features = ["std", "serde"] }
 open = "5"
