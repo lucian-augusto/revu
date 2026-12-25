@@ -1,0 +1,35 @@
+# Add per-token rate limiting
+
+Requests are limited **per token**, not *per user*. See `limits.rs`
+and [the docs](https://example.com/docs "Rate limits").
+
+<!-- reviewers: check the burst size -->
+
+## Changes
+
+1. A token bucket
+2. A ~~global~~ per-token cap
+   - with [x] tests
+- [x] done
+- [ ] webhooks
+
+> Does this cover webhooks?
+> > Not yet.
+
+```rust
+fn limit() {
+	bucket.take(1);
+}
+```
+
+    indented code
+
+![graph](https://example.com/graph.png) <https://example.com/a> <b>html</b>
+
+| a | b |
+|---|---|
+| 1 | 2 |
+
+---
+
+[ref]: https://example.com/ref "A title"

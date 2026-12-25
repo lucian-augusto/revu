@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use jiff::{SignedDuration, Timestamp};
 use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
@@ -91,42 +93,81 @@ pub fn quote(indent: &str, text: &str, width: usize) -> Vec<Line<'static>> {
 /// Split `text` into rows of at most `width` columns, at spaces where it
 /// can, inside words where it must. Leading spaces stay, for indented code.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    wrap_ranges(text, width)
+        .into_iter()
+        .map(|row| text[row].to_owned())
+        .collect()
+}
+
+/// [`wrap`] for styled text: each span keeps its style on the rows it
+/// lands on.
+pub fn wrap_styled(spans: &[Span<'static>], width: usize) -> Vec<Vec<Span<'static>>> {
+    let mut text = String::new();
+    let mut pieces = Vec::with_capacity(spans.len());
+    for span in spans {
+        let start = text.len();
+        text.push_str(&span.content);
+        pieces.push((start..text.len(), span.style));
+    }
+    // Rows and pieces both run forward through `text`.
+    let mut first = 0;
+    wrap_ranges(&text, width)
+        .into_iter()
+        .map(|row| {
+            while pieces.get(first).is_some_and(|(at, _)| at.end <= row.start) {
+                first += 1;
+            }
+            pieces[first..]
+                .iter()
+                .take_while(|(at, _)| at.start < row.end)
+                .filter_map(|(at, style)| {
+                    let (from, to) = (at.start.max(row.start), at.end.min(row.end));
+                    (from < to).then(|| Span::styled(text[from..to].to_owned(), *style))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// [`wrap`]'s rows, as byte ranges of `text`.
+fn wrap_ranges(text: &str, width: usize) -> Vec<Range<usize>> {
+    let trimmed = |start: usize, end: usize| start..start + text[start..end].trim_end().len();
     let mut rows = Vec::new();
-    let mut row = String::new();
+    let mut start = 0;
     let mut row_width = 0;
-    // Byte index of the last space in `row`, and the width up to and including it.
+    // Byte index of the last space in the row, and the width up to and including it.
     let mut last_space: Option<(usize, usize)> = None;
-    for c in text.chars() {
+    for (i, c) in text.char_indices() {
         let w = c.width().unwrap_or(0);
         if c == ' ' && row_width + w > width {
             // The row ends here; the space between the rows goes.
-            rows.push(std::mem::take(&mut row).trim_end().to_owned());
+            rows.push(trimmed(start, i));
+            start = i + 1;
             row_width = 0;
             last_space = None;
             continue;
         }
-        while row_width + w > width && !row.is_empty() {
+        while row_width + w > width && i > start {
             match last_space.take() {
                 // Break at the space only if text comes before it.
-                Some((at, through)) if !row[..at].trim().is_empty() => {
-                    let rest = row.split_off(at + 1);
-                    rows.push(row.trim_end().to_owned());
-                    row = rest;
+                Some((at, through)) if !text[start..at].trim().is_empty() => {
+                    rows.push(trimmed(start, at + 1));
+                    start = at + 1;
                     row_width -= through;
                 }
                 _ => {
-                    rows.push(std::mem::take(&mut row));
+                    rows.push(start..i);
+                    start = i;
                     row_width = 0;
                 }
             }
         }
         if c == ' ' {
-            last_space = Some((row.len(), row_width + w));
+            last_space = Some((i, row_width + w));
         }
-        row.push(c);
         row_width += w;
     }
-    rows.push(row);
+    rows.push(start..text.len());
     rows
 }
 

@@ -29,4 +29,15 @@ pub mod fuzzing {
     pub fn parse_open_box(text: &str) -> Result<(PullRequestRef, WebUrl), String> {
         crate::tui::parse_open_box(text)
     }
+
+    /// A description or comment as Markdown, as the screen rows it draws at
+    /// `width` columns, behind `indent` and the gutter.
+    pub fn markdown_rows(text: &str, indent: &str, width: usize) -> Vec<String> {
+        use crate::tui::markdown::{render, rows};
+        render(text)
+            .iter()
+            .flat_map(|block| rows(indent, block, width))
+            .map(|row| row.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect()
+    }
 }

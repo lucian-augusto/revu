@@ -14,6 +14,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+unicode-width = "0.2"
 url = "2"
 revu-kernel = { path = "../crates/shared/kernel" }
 revu-pull-requests = { path = "../crates/pull-requests" }
@@ -53,6 +54,13 @@ bench = false
 [[bin]]
 name = "open_box"
 path = "fuzz_targets/open_box.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "markdown"
+path = "fuzz_targets/markdown.rs"
 test = false
 doc = false
 bench = false

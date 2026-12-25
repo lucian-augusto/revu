@@ -11,6 +11,7 @@ the time limit, and the value keeps the promises noted in the target.
 | `web_url` | a link before it reaches the browser (`WebUrl::parse`) | GitHub data, from other people |
 | `config` | the config file | the user |
 | `open_box` | what's typed or pasted in the PR list's "open a pull request" box | whoever wrote the link |
+| `markdown` | descriptions and comments, rendered as Markdown (first byte: the width) | anyone who can open a pull request or comment |
 
 This is its own Cargo workspace, so the app's builds, MSRV and checks never
 see it. It has its own lockfile, copied from the root's, so it brings in

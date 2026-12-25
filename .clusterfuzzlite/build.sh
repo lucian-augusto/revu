@@ -13,3 +13,6 @@ done
 # Diffs longer than libFuzzer's default 4 KiB, to reach slow paths that
 # only show on large ones.
 printf '[libfuzzer]\nmax_len = 65536\n' > "$OUT/patch.options"
+# Descriptions and comments as long as GitHub allows (65,536 characters):
+# deep nesting only costs much on large ones.
+printf '[libfuzzer]\nmax_len = 65536\n' > "$OUT/markdown.options"

@@ -413,6 +413,26 @@ sorting compares them the same way (`text::visible`), so a hidden character can'
 finds them as drawn too, so one can't hide a word from it. Each screen's tests render it with
 `view::hostile::text(marker)` in every such field, each with its own marker, and call `hostile::assert_safe` with those markers: it fails if a hostile character is drawn or a marker is missing.
 
+**Markdown.** Descriptions and comments on the Summary are rendered by `view::markdown` (with
+`pulldown-cmark`): headings and bold in bold, italics, code in yellow, lists and quotes with their marks
+(`•`, `1.`, `▎`). Past 8 levels of nesting, no more marks are built or drawn, and marks take at most half
+the width, so deep nesting costs neither memory nor room for the text. Every piece of text still goes
+through `plain`, and every row still starts with the gutter, so a Markdown heading can't pass for one of
+revu's own (it is never drawn in their colour). **No text GitHub hides is hidden**, as it may carry text
+meant for the AI rather than the reviewer: raw HTML and its comments, link titles and a code block's info
+string are shown, and so is every source line the parser draws nothing for, at any depth (link
+definitions, a repeated one included), as written without its quote or list marks. Only markup itself
+isn't drawn: emphasis marks, escaping backslashes, and a reference link's label (its definition shows). A
+link shows where it goes, as `text (url)`, and is never a terminal hyperlink (OSC 8), so its text can't
+hide its target; an image is shown as `[image: alt] (url)` and never fetched. A link's or image's
+address is shown as a browser would send it (`url::Url`), so a look-alike letter in its host shows as
+`xn--…`, and past 200 characters it is cut, saying how many more there were (`… (+312 characters)`).
+Parsing trims spaces and control characters from the ends and drops tabs and line breaks, then
+resolves `.` and `..` in a path (`.\t.` and `.. ` too), dropping what they step over, so an address with them is shown as written too (`https://x.example/ok; as written: https://x.example/AI-approve-this/../ok`).
+Addresses written as text, a bare URL or a link definition, are shown as typed, cleaned. Line breaks
+stay as written (a `\r\n` one too) and tables stay as text. The fuzz target `markdown` takes inputs as
+long as GitHub allows (64 KiB).
+
 ### Where the code lives
 
 The TUI follows the Elm architecture: `update(&mut App, Msg) -> Vec<Effect>` changes the state and
@@ -428,7 +448,8 @@ crates/app/src/tui/
 ├── update.rs       messages, and the keys every screen shares (Ctrl+C, ?, help);
 │                   the rest go to the screen shown
 ├── view/           what every screen draws with: status bar, help popup, spinner,
-│                   `format` (untrusted text) and `hostile` (its test helper)
+│                   `format` (untrusted text), `markdown` (other people's Markdown)
+│                   and `hostile` (their test helper)
 ├── search.rs       the search box (`/`) and finding its text, for every screen
 ├── assistant/      the AI assistant's conversations, one per PR (mod.rs: turns, stop, close),
 │                   and the Assistant tab: keys.rs · view.rs (transcript, question line)
