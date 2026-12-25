@@ -309,6 +309,10 @@ fn on_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                 }
                 Vec::new()
             }
+            KeyCode::Char('A') if screen.tab == PullRequestTab::Files => {
+                assistant::keys::ask_about_line(app);
+                Vec::new()
+            }
             KeyCode::Char('c') if screen.tab == PullRequestTab::Files => {
                 if let Err(why) = drafts::start(screen, app.drafts.get(&screen.id)) {
                     app.status = Some(Status::error(why));

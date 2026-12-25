@@ -6,11 +6,14 @@
 //! Stopping a turn and deleting a conversation ask first.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use revu_ai_assistant::domain::{Ask, MAX_QUESTION_CHARS, Question, Status as AgentStatus};
+use revu_ai_assistant::domain::{
+    Ask, LineAsk, MAX_QUESTION_CHARS, Question, Status as AgentStatus,
+};
 
 use super::{ask, close, question_line, stop};
 use crate::tui::app::{App, Confirm, Screen, Status};
 use crate::tui::msg::Effect;
+use crate::tui::pull_request::PullRequestTab;
 use crate::tui::update::PAGE;
 use crate::tui::view::format::thousands;
 
@@ -36,6 +39,37 @@ pub fn paste(app: &mut App, text: &str) {
     }
 }
 
+/// `A` on the Files tab: the line under the cursor goes with the next
+/// question, and the question line opens on the *Assistant* tab. The line
+/// and its commit are the diff on screen, as the reviewer sees it.
+pub fn ask_about_line(app: &mut App) {
+    let Screen::PullRequest(screen) = &mut app.screen else {
+        return;
+    };
+    let Some(pull_request) = &screen.pull_request else {
+        app.status = Some(Status::error("Wait for the pull request to load."));
+        return;
+    };
+    match screen.cursor_excerpt() {
+        Ok(excerpt) => {
+            let about = LineAsk::new(
+                excerpt.anchor,
+                pull_request.details.head_sha.clone(),
+                &excerpt.before,
+                &excerpt.line,
+                &excerpt.after,
+                None,
+            );
+            screen.assistant.about = Some(about);
+            screen.assistant.dropped = false;
+            screen.assistant.typing = true;
+            screen.assistant.follow = true;
+            screen.tab = PullRequestTab::Assistant;
+        }
+        Err(why) => app.status = Some(Status::error(why)),
+    }
+}
+
 /// A key while the question line takes them: Enter sends, Esc leaves it
 /// (keeping the text), the rest edit it.
 pub fn on_typing_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
@@ -43,27 +77,58 @@ pub fn on_typing_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
         return Vec::new();
     };
     let tab = &mut screen.assistant;
+    if key.code != KeyCode::Backspace {
+        tab.dropped = false;
+    }
     match key.code {
         KeyCode::Esc => tab.typing = false,
+        // Backspace with nothing typed lets the line asked about go. Said
+        // in the status bar, as a held Backspace can get here unawares,
+        // and Enter then starts a full review; said again while Backspace
+        // goes on, since every key clears the status bar.
+        KeyCode::Backspace
+            if tab.line.text().is_empty() && (tab.about.is_some() || tab.dropped) =>
+        {
+            tab.about = None;
+            tab.dropped = true;
+            app.status = Some(Status::info(
+                "No longer about the line: Enter with nothing typed reviews the whole pull \
+                 request. A on a line attaches one again.",
+            ));
+        }
         KeyCode::Enter if key.modifiers == KeyModifiers::NONE => {
-            // Nothing typed is a full review; something typed must be a
-            // question, which hidden characters alone aren't.
+            // Nothing typed is a full review, or with a line, "explain
+            // it"; something typed must be a question, which hidden
+            // characters alone aren't.
             let typed = tab.line.text();
             let question = if typed.is_empty() {
-                Ask::FullReview
+                None
             } else {
                 match Question::parse(typed) {
-                    Ok(question) => Ask::Question(question),
+                    Ok(question) => Some(question),
                     Err(why) => {
                         app.status = Some(Status::error(why.to_string()));
                         return Vec::new();
                     }
                 }
             };
+            let question = match (&tab.about, question) {
+                (Some(about), question) => Ask::AboutLine(LineAsk::new(
+                    about.anchor().clone(),
+                    about.commit().clone(),
+                    about.before(),
+                    about.line(),
+                    about.after(),
+                    question,
+                )),
+                (None, Some(question)) => Ask::Question(question),
+                (None, None) => Ask::FullReview,
+            };
             return match ask(app, question) {
                 Ok(effect) => {
                     if let Screen::PullRequest(screen) = &mut app.screen {
                         screen.assistant.line = question_line();
+                        screen.assistant.about = None;
                         screen.assistant.typing = false;
                         screen.assistant.follow = true;
                     }
@@ -442,5 +507,131 @@ mod tests {
         let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         update(&mut app, Msg::Key(ctrl_c));
         assert!(app.should_quit);
+    }
+
+    /// PR #42 on its Files tab, the cursor on `+        new();`.
+    fn on_new() -> App {
+        let mut app = crate::tui::fixtures::files_app();
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        app
+    }
+
+    fn attached(app: &mut App) -> Option<LineAsk> {
+        pr_screen(app).assistant.about.clone()
+    }
+
+    #[test]
+    fn a_takes_the_line_and_its_diff_to_the_question_line() {
+        let mut app = on_new();
+        let head = pr_screen(&mut app)
+            .pull_request
+            .as_ref()
+            .unwrap()
+            .details
+            .head_sha
+            .clone();
+        press(&mut app, KeyCode::Char('A'));
+        let screen = pr_screen(&mut app);
+        assert_eq!(screen.tab, PullRequestTab::Assistant);
+        assert!(screen.assistant.typing);
+        let about = attached(&mut app).unwrap();
+        assert_eq!(about.anchor().to_string(), "src/limits.rs:13");
+        assert_eq!(about.commit(), &head, "the commit on screen");
+        assert_eq!(
+            about.before(),
+            ["     pub fn check(&self) {", "-        old();"]
+        );
+        assert_eq!(about.line(), "+        new();");
+        assert_eq!(about.after(), ["+        more();", "     }"]);
+
+        // Enter with nothing typed: explain it.
+        let effects = press(&mut app, KeyCode::Enter);
+        match asked(&effects) {
+            Ask::AboutLine(line) => {
+                assert_eq!(line.question(), None);
+                assert_eq!(line.line(), "+        new();");
+            }
+            other => panic!("not about the line: {other:?}"),
+        }
+        assert_eq!(attached(&mut app), None, "sent with it");
+    }
+
+    #[test]
+    fn a_question_typed_goes_with_the_line() {
+        let mut app = on_new();
+        press(&mut app, KeyCode::Char('A'));
+        typed(&mut app, "Why?");
+        let effects = press(&mut app, KeyCode::Enter);
+        match asked(&effects) {
+            Ask::AboutLine(line) => {
+                assert_eq!(line.question().map(Question::as_str), Some("Why?"));
+                assert_eq!(line.anchor().to_string(), "src/limits.rs:13");
+            }
+            other => panic!("not about the line: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn backspace_on_an_empty_line_lets_the_line_go() {
+        let mut app = on_new();
+        press(&mut app, KeyCode::Char('A'));
+        typed(&mut app, "x");
+        press(&mut app, KeyCode::Backspace);
+        assert!(attached(&mut app).is_some(), "it erased the x");
+        assert_eq!(status(&app), "");
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(attached(&mut app), None);
+        let note = "No longer about the line: Enter with nothing typed reviews the whole pull \
+                    request. A on a line attaches one again.";
+        assert_eq!(status(&app), note);
+        // A held Backspace keeps it; any other key lets it go.
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(status(&app), note);
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(status(&app), "");
+        let effects = press(&mut app, KeyCode::Enter);
+        assert_eq!(asked(&effects), &Ask::FullReview);
+    }
+
+    #[test]
+    fn a_line_waits_with_its_text_when_the_assistant_is_busy() {
+        let mut app = on_new();
+        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Enter);
+        // Back on the diff, another line, while the first turn runs.
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('A'));
+        typed(&mut app, "And this?");
+        assert_eq!(press(&mut app, KeyCode::Enter), []);
+        assert!(status(&app).starts_with("The assistant is still working"));
+        assert_eq!(
+            attached(&mut app).map(|a| a.anchor().to_string()),
+            Some("src/limits.rs:14".into())
+        );
+        assert_eq!(pr_screen(&mut app).assistant.line.text(), "And this?");
+    }
+
+    #[test]
+    fn a_has_to_be_on_a_line() {
+        let mut app = crate::tui::fixtures::files_app();
+        press(&mut app, KeyCode::Char('A'));
+        assert_eq!(
+            status(&app),
+            "Move to a line to ask about it: this is a hunk's header."
+        );
+        assert_eq!(pr_screen(&mut app).tab, PullRequestTab::Files);
+        assert_eq!(attached(&mut app), None);
+        // The binary file has no diff.
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('A'));
+        assert_eq!(
+            status(&app),
+            "This file has no diff to ask about here: o opens it on GitHub."
+        );
     }
 }

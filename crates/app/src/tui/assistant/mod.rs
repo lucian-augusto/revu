@@ -9,7 +9,9 @@ pub mod view;
 use std::cell::{Cell, RefCell};
 
 use ratatui::text::Line;
-use revu_ai_assistant::domain::{AgentEvent, AgentSession, Ask, Entry, MAX_QUESTION_CHARS, Status};
+use revu_ai_assistant::domain::{
+    AgentEvent, AgentSession, Ask, Entry, LineAsk, MAX_QUESTION_CHARS, Status,
+};
 use revu_editor::Editor;
 use revu_kernel::{CommitSha, PullRequestRef};
 
@@ -46,6 +48,12 @@ pub struct Conversation {
 pub struct AssistantTab {
     /// The question being written; kept when the line is left.
     pub line: Editor,
+    /// The diff line the question is about (`A` on the Files tab), with
+    /// no question yet: sent with the next one.
+    pub about: Option<LineAsk>,
+    /// Backspace dropped `about`, and only Backspace has come since: the
+    /// note that says so is shown again, so a held Backspace keeps it.
+    pub dropped: bool,
     /// The question line takes the keys.
     pub typing: bool,
     /// First row shown, unless `follow`.
@@ -61,6 +69,8 @@ impl Default for AssistantTab {
     fn default() -> Self {
         Self {
             line: question_line(),
+            about: None,
+            dropped: false,
             typing: false,
             scroll: 0,
             follow: true,

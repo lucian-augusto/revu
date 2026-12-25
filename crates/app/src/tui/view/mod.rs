@@ -73,7 +73,11 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
                 }
                 PullRequestTab::Files => pull_request::FILES_HINTS,
                 PullRequestTab::Assistant if screen.assistant.typing => {
-                    pull_request::ASSISTANT_TYPING_HINTS
+                    if screen.assistant.about.is_some() {
+                        pull_request::ASSISTANT_LINE_TYPING_HINTS
+                    } else {
+                        pull_request::ASSISTANT_TYPING_HINTS
+                    }
                 }
                 PullRequestTab::Assistant => pull_request::ASSISTANT_HINTS,
             },

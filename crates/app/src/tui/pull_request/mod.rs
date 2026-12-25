@@ -26,8 +26,8 @@ pub(crate) use files::on_search_key as on_files_search_key;
 pub(crate) use summary_search::on_key as on_summary_search_key;
 pub(crate) use update::on_key;
 pub use view::{
-    ASSISTANT_HELP, ASSISTANT_HINTS, ASSISTANT_TYPING_HINTS, FILES_HELP, FILES_HINTS,
-    SEARCH_TYPING_HINTS, SUMMARY_HELP, SUMMARY_HINTS, draw,
+    ASSISTANT_HELP, ASSISTANT_HINTS, ASSISTANT_LINE_TYPING_HINTS, ASSISTANT_TYPING_HINTS,
+    FILES_HELP, FILES_HINTS, SEARCH_TYPING_HINTS, SUMMARY_HELP, SUMMARY_HINTS, draw,
 };
 
 /// One pull request, opened from the inbox or the command line.
