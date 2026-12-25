@@ -119,11 +119,16 @@ impl GitCheckout {
     }
 
     fn spawn(&self, mut command: Command) -> Result<Child, CheckoutError> {
-        command.spawn().map_err(|e| {
-            CheckoutError::Run(match e.kind() {
-                io::ErrorKind::NotFound => "it isn't installed, or isn't on your PATH.".into(),
-                _ => e.to_string(),
-            })
+        command.spawn().map_err(|e| match e.kind() {
+            // Starting in a folder that isn't there fails the same way as
+            // a program that isn't.
+            io::ErrorKind::NotFound if !self.dir.is_dir() => {
+                CheckoutError::MissingFolder(self.dir.display().to_string())
+            }
+            io::ErrorKind::NotFound => {
+                CheckoutError::Run("it isn't installed, or isn't on your PATH.".into())
+            }
+            _ => CheckoutError::Run(e.to_string()),
         })
     }
 
@@ -157,7 +162,14 @@ impl Checkout for GitCheckout {
         }
         let object = format!("{commit}^{{commit}}");
         let found = self.output(&["cat-file", "-e", "--end-of-options", &object])?;
-        Ok(found.status.success())
+        if found.status.success() {
+            Ok(true)
+        } else if said(&found.stderr).contains("Not a valid object name") {
+            // Not there, or not a commit.
+            Ok(false)
+        } else {
+            Err(CheckoutError::Git(said(&found.stderr)))
+        }
     }
 
     fn tree(&self, commit: &CommitSha, max: usize) -> Result<Tree, CheckoutError> {
@@ -165,6 +177,9 @@ impl Checkout for GitCheckout {
         let mut child = self.spawn(self.command(&[
             "ls-tree",
             "-r",
+            // Folders too: they count against `max`, so a tree of folders
+            // alone, which prints no file, can't keep git going for hours.
+            "-t",
             "-z",
             "-l",
             "--full-tree",
@@ -173,6 +188,7 @@ impl Checkout for GitCheckout {
         ]))?;
         let mut stdout = BufReader::new(child.stdout.take().expect("piped"));
         let mut tree = Tree::default();
+        let mut listed = 0;
         let mut record = Vec::new();
         loop {
             record.clear();
@@ -185,14 +201,16 @@ impl Checkout for GitCheckout {
             if record.last() == Some(&0) {
                 record.pop();
             }
-            if tree.entries.len() == max {
+            if listed == max {
                 tree.more = true;
                 let _ = child.kill();
                 let _ = child.wait();
                 return Ok(tree);
             }
+            listed += 1;
             match entry(&record) {
                 Some(Listed::Entry(entry)) => tree.entries.push(entry),
+                Some(Listed::Folder) => {}
                 Some(Listed::Missing) => {
                     let _ = stop(child, "");
                     return Err(CheckoutError::MissingObjects(commit.clone()));
@@ -269,7 +287,8 @@ impl Checkout for GitCheckout {
         }
         let incomplete = shallow.stdout.trim_ascii() == b"true";
         let range = format!("{base}..{head}");
-        let count = format!("--max-count={max}");
+        // One more than asked for, to tell whether there are more.
+        let count = format!("--max-count={}", max.saturating_add(1));
         let output = self.output(&[
             "log",
             "-z",
@@ -284,10 +303,13 @@ impl Checkout for GitCheckout {
         if !output.status.success() {
             return Err(CheckoutError::Git(said(&output.stderr)));
         }
-        let commits = commits(&output.stdout)
+        let mut commits = commits(&output.stdout)
             .ok_or_else(|| CheckoutError::Git("its log couldn't be read.".into()))?;
+        let more = commits.len() > max;
+        commits.truncate(max);
         Ok(Log {
             commits,
+            more,
             incomplete,
         })
     }
@@ -326,6 +348,8 @@ fn same_name(kept: &str, name: &OsStr) -> bool {
 /// A line of `ls-tree -l`.
 enum Listed {
     Entry(TreeEntry),
+    /// A folder: what it holds comes on the lines after.
+    Folder,
     /// A file the clone lacks: git can't tell its size, and prints `BAD`.
     Missing,
 }
@@ -348,6 +372,7 @@ fn entry(record: &[u8]) -> Option<Listed> {
         return None;
     }
     let kind = match mode {
+        "040000" if size == "-" => return Some(Listed::Folder),
         "120000" => EntryKind::Symlink,
         "160000" => EntryKind::Submodule,
         "100755" => EntryKind::Executable,
@@ -457,8 +482,9 @@ fn finish(child: Child, commit: &CommitSha) -> Result<(), CheckoutError> {
 fn failed(stderr: &[u8], commit: &CommitSha) -> CheckoutError {
     let what = said(stderr);
     // What git says when an object it needs isn't in the clone: a tree in
-    // a treeless clone, a file in a blobless one; a git older than
-    // `GIT_NO_LAZY_FETCH` tries to fetch it, and is refused.
+    // a treeless clone, a file in a blobless one; without
+    // `GIT_NO_LAZY_FETCH`, should a git not honour it, it tries to fetch
+    // it, and is refused.
     if [
         "missing",
         "unable to read",

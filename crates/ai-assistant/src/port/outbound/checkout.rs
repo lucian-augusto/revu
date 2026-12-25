@@ -12,8 +12,8 @@ pub trait Checkout: Send + Sync {
     /// Whether the clone has `commit`.
     fn has_commit(&self, commit: &CommitSha) -> Result<bool, CheckoutError>;
 
-    /// The files, links and submodules of `commit`, every folder down, at
-    /// most `max` of them.
+    /// The files, links and submodules of `commit`, every folder down.
+    /// Folders are counted, not listed: at most `max` of all of them.
     fn tree(&self, commit: &CommitSha, max: usize) -> Result<Tree, CheckoutError>;
 
     /// The contents of `entries` (from [`Self::tree`] of `commit`), one at

@@ -393,6 +393,52 @@ fn a_shallow_clones_log_says_it_may_stop_short() {
 }
 
 #[test]
+fn a_tree_of_folders_alone_stops_at_the_limit_at_once() {
+    // Each folder holds the next one ten times, down to an empty one:
+    // 10^9 paths and not one file, in a few kilobytes of objects. Without
+    // counting folders, git would print nothing for a minute or more.
+    let repo = Repo::new();
+    let mut tree = repo.git_in(&repo.dir(), &["mktree"], b"");
+    for _ in 0..9 {
+        let listing: String = (0..10)
+            .map(|n| format!("040000 tree {tree}\td{n}\n"))
+            .collect();
+        tree = repo.git_in(&repo.dir(), &["mktree"], listing.as_bytes());
+    }
+    let head = repo.git(&["commit-tree", &tree, "-m", "folders"]);
+    // A thread, so a git that runs on fails the test instead of hanging it.
+    let checkout = repo.checkout();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(checkout.tree(&sha(&head), 100));
+    });
+    let listed = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the listing went on past the limit")
+        .unwrap();
+    assert!(listed.more);
+    assert!(listed.entries.is_empty(), "folders are only counted");
+}
+
+#[test]
+fn a_folder_that_isnt_there_is_said_so() {
+    let repo = Repo::new();
+    let gone = repo.root.path().join("gone");
+    let checkout = GitCheckout::with(&gone, test_env(&repo.home()));
+    let any = sha("0123456789abcdef0123456789abcdef01234567");
+    assert_eq!(
+        checkout.has_commit(&any),
+        Err(CheckoutError::MissingFolder(gone.display().to_string()))
+    );
+    // Still told apart from a missing git.
+    let mut no_git = repo.checkout();
+    no_git.program = repo.root.path().join("no-such-git");
+    assert!(
+        matches!(no_git.has_commit(&any), Err(CheckoutError::Run(why)) if why.contains("isn't installed")),
+    );
+}
+
+#[test]
 fn a_commit_the_clone_lacks_is_said_so() {
     let repo = Repo::new();
     let base = repo.commit(&[], None, "base");
@@ -448,6 +494,7 @@ fn the_log_lists_the_pull_requests_commits_newest_first() {
     let checkout = repo.checkout();
     let log = checkout.log(&sha(&base), &sha(&second), 10).unwrap();
     assert!(!log.incomplete);
+    assert!(!log.more);
     let log = log.commits;
     let got: Vec<(&str, &str, &str)> = log
         .iter()
@@ -461,7 +508,13 @@ fn the_log_lists_the_pull_requests_commits_newest_first() {
         ]
     );
     assert!(log[0].date.contains('T'), "{}", log[0].date);
-    let log = checkout.log(&sha(&base), &sha(&second), 1).unwrap().commits;
+    let cut = checkout.log(&sha(&base), &sha(&second), 1).unwrap();
+    assert!(cut.more);
+    assert!(
+        !checkout.log(&sha(&base), &sha(&second), 2).unwrap().more,
+        "exactly all"
+    );
+    let log = cut.commits;
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].sha.as_str(), second);
     assert_eq!(
@@ -498,9 +551,9 @@ fn a_partial_clone_isnt_filled_from_the_network() {
     });
     assert_eq!(read, Err(CheckoutError::MissingObjects(commit.clone())));
 
-    // A git older than `GIT_NO_LAZY_FETCH` tries to fetch, and the
-    // transport is refused: the same answer, even when the reviewer's own
-    // config allows it.
+    // Without `GIT_NO_LAZY_FETCH`, should a git not honour it, git tries
+    // to fetch, and the transport is refused: the same answer, even when
+    // the reviewer's own config allows it.
     std::fs::write(
         source.home().join(".gitconfig"),
         "[protocol \"file\"]\n\tallow = always\n[protocol]\n\tallow = always\n",

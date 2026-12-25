@@ -50,8 +50,9 @@ pub struct TreeEntry {
 /// A commit's tree, as far as it was listed.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Tree {
+    /// Its files, links and submodules; folders are only counted.
     pub entries: Vec<TreeEntry>,
-    /// The tree has more entries than were asked for.
+    /// The tree holds more than was asked for, folders counted.
     pub more: bool,
 }
 
@@ -71,8 +72,12 @@ pub struct CommitInfo {
 pub struct Log {
     /// Newest first.
     pub commits: Vec<CommitInfo>,
-    /// The clone is shallow: its history stops where it was cut, so the
-    /// log may stop short of the pull request's first commit.
+    /// There are more commits than were asked for.
+    pub more: bool,
+    /// The clone is shallow: its history stops where it was cut. The log
+    /// may then stop short of the pull request's first commit or, when the
+    /// base's history was cut before the two met, list commits that aren't
+    /// the pull request's (from reading git's rules; not seen).
     pub incomplete: bool,
 }
 
@@ -82,6 +87,8 @@ pub struct Log {
 pub enum CheckoutError {
     #[error("{0} isn't in a git repository.")]
     NotARepository(String),
+    #[error("{0} doesn't exist, or isn't a folder.")]
+    MissingFolder(String),
     /// The clone doesn't have the commit.
     #[error("The checkout doesn't have commit {}.", .0.short())]
     MissingCommit(CommitSha),
