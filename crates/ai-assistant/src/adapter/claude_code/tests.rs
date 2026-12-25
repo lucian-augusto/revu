@@ -16,6 +16,12 @@ struct Fake {
 const INIT: &str = r#"{"type":"system","subtype":"init","session_id":"s-1","tools":["Read","Grep","Glob"],"permissionMode":"dontAsk"}"#;
 const DONE: &str = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":2,"total_cost_usd":0.05,"result":"Fine."}"#;
 
+/// How long a test waits for what should take well under a second: room
+/// for a busy machine, such as every crate's tests at once or a loaded CI
+/// runner. Still short of the fakes' `sleep 30`, so a process revu didn't
+/// stop is still caught.
+const PATIENCE: Duration = Duration::from_secs(20);
+
 impl Fake {
     /// A fake whose `--help` lists `help`, and which, when run, records
     /// its arguments, environment, folder, stdin and pid, then runs `body`.
@@ -42,8 +48,19 @@ impl Fake {
              echo $$ > {log}/pid\n\
              {body}\n"
         );
+        // Written here, but put in place by `cp`, so this process never has
+        // the program open for writing. Otherwise a child that another test
+        // forks while it is open holds a copy until that child execs, and
+        // running the program then fails with "Text file busy" (ETXTBSY).
+        let source = dir.path().join("claude.sh");
         let program = dir.path().join("claude");
-        fs::write(&program, script).unwrap();
+        fs::write(&source, script).unwrap();
+        let copied = std::process::Command::new("cp")
+            .arg(&source)
+            .arg(&program)
+            .status()
+            .unwrap();
+        assert!(copied.success());
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         Self { dir }
     }
@@ -114,7 +131,7 @@ fn turn(resume: Option<&str>) -> AgentTurn {
 /// Every event of a turn.
 async fn collect(mut rx: mpsc::Receiver<AgentEvent>) -> Vec<AgentEvent> {
     let mut all = Vec::new();
-    while let Ok(Some(event)) = timeout(Duration::from_secs(10), rx.recv()).await {
+    while let Ok(Some(event)) = timeout(PATIENCE, rx.recv()).await {
         all.push(event);
     }
     all
@@ -272,7 +289,7 @@ async fn cancelling_kills_it() {
     let mut rx = fake.agent(Limits::default()).run(turn(None)).unwrap();
     assert!(matches!(rx.recv().await, Some(AgentEvent::Started(_))));
     drop(rx);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + PATIENCE;
     while !fake.is_gone() {
         assert!(Instant::now() < deadline, "still running");
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -428,7 +445,7 @@ async fn a_session_closed_while_its_turn_runs_goes_when_the_turn_ends() {
     let mut events = agent.run(turn(Some("s-1"))).unwrap();
     agent.close(&SessionId::parse("s-1").unwrap());
     // The turn still has its folder.
-    while let Ok(Some(event)) = timeout(Duration::from_secs(10), events.recv()).await {
+    while let Ok(Some(event)) = timeout(PATIENCE, events.recv()).await {
         if matches!(event, AgentEvent::Finished { .. }) {
             break;
         }
@@ -583,7 +600,7 @@ async fn the_time_limit_covers_a_claude_that_closed_its_output() {
         failure(&events).contains("took longer than 1 minute."),
         "{events:?}"
     );
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(started.elapsed() < PATIENCE);
     assert!(fake.is_gone());
 }
 
@@ -603,7 +620,7 @@ async fn the_time_limit_holds_while_nobody_reads() {
         ..Limits::default()
     };
     let rx = fake.agent(limits).run(turn(None)).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + PATIENCE;
     while !fake.is_gone() {
         assert!(Instant::now() < deadline, "still running");
         tokio::time::sleep(Duration::from_millis(50)).await;
