@@ -110,9 +110,9 @@ Claude asks the owner first.
       (anti-corruption layer): conversations per pull request, the cap in the config, quitting cleanly on
       a closed terminal, the tab (question line, `Esc` twice stops, `N` starts over, continue at the cap),
       its state on the PR list, the tab's name and the status bar, each turn's own cost; checked live
-- [ ] 4d "ask AI about this line" (`A` on the Files tab). Done: the line and the diff around it, framed
-      as data with tags of their own, and `A`, which opens the question line with the line attached.
-      Left: a live check
+- [x] 4d "ask AI about this line" (`A` on the Files tab): the line and the diff around it, framed as
+      data with tags of their own, and `A`, which opens the question line with the line attached; checked
+      live
 - [ ] 4e local checkouts in config (a section of its own, `config/checkouts.rs`); revu runs git itself,
       offline (#19)
 - [x] review guide: how the agent reviews (a checklist by what the diff touches, a threat model, severities,
