@@ -165,10 +165,12 @@ fn url(dest: &str) -> String {
 }
 
 /// Whether the path of `dest` has a `.` or `..` segment, `%2e` included.
-/// The parser drops tabs and line breaks before it reads the path, as
-/// browsers do, so they are dropped here too: `.\t.` is `..`.
+/// The parser trims spaces and control characters from both ends and drops
+/// tabs and line breaks before it reads the path, as browsers do, so they
+/// are dropped here too: `.\t.` and `.. ` are `..`.
 fn has_dot_segment(dest: &str) -> bool {
     let dest: String = dest
+        .trim_matches(|c: char| c <= ' ')
         .chars()
         .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
         .collect();
@@ -213,15 +215,17 @@ enum Container {
 }
 
 /// A link or image being read: where it goes, its title, how it was
-/// written, where its text starts on the current line (0 once the line
-/// broke), and whether any of its text was drawn, on any line.
+/// written, and where its text starts: `from` on the line `line`, and after
+/// the piece `pieces` of the text. The counts are the renderer's when it
+/// opened, so nested ones cost nothing on each piece and line.
 #[derive(Debug)]
 struct Open {
     dest: String,
     title: String,
     kind: LinkType,
     from: usize,
-    drawn: bool,
+    line: usize,
+    pieces: usize,
     image: bool,
 }
 
@@ -235,6 +239,9 @@ struct Renderer {
     /// Bold, italic and the like, innermost last.
     styles: Vec<Style>,
     links: Vec<Open>,
+    /// Lines flushed and pieces of text drawn so far.
+    lines: usize,
+    pieces: usize,
     in_code: bool,
     /// A blank line goes before the next block.
     blank_before: bool,
@@ -257,9 +264,7 @@ impl Renderer {
             let part = plain(&part.replace('\t', "    "));
             if !part.is_empty() {
                 self.line.push(Span::styled(part, style));
-                for open in &mut self.links {
-                    open.drawn = true;
-                }
+                self.pieces += 1;
             }
         }
     }
@@ -272,10 +277,7 @@ impl Renderer {
         let levels = self.levels(false);
         let spans = std::mem::take(&mut self.line);
         self.out.push(Block { levels, spans });
-        // An open link's text goes on at the start of the next line.
-        for open in &mut self.links {
-            open.from = 0;
-        }
+        self.lines += 1;
     }
 
     /// The markers for a line here, at most [`MAX_DEPTH`] of them, as no
@@ -454,7 +456,8 @@ impl Renderer {
                 title: title.to_string(),
                 kind: link_type,
                 from: self.line.len(),
-                drawn: false,
+                line: self.lines,
+                pieces: self.pieces,
                 image: false,
             }),
             Tag::Image {
@@ -469,7 +472,8 @@ impl Renderer {
                     title: title.to_string(),
                     kind: link_type,
                     from: self.line.len(),
-                    drawn: false,
+                    line: self.lines,
+                    pieces: self.pieces,
                     image: true,
                 });
             }
@@ -530,17 +534,28 @@ impl Renderer {
         let Some(open) = self.links.pop() else {
             return;
         };
-        let from = open.from.min(self.line.len());
-        let text: String = self.line[from..]
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect();
+        // An open link's text goes on at the start of the next line.
+        let from = if open.line == self.lines {
+            open.from.min(self.line.len())
+        } else {
+            0
+        };
+        // Only links use their text; joining it for every image, nested
+        // deep, would cost time at each level.
+        let text: String = if open.image {
+            String::new()
+        } else {
+            self.line[from..]
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect()
+        };
         let target = url(&open.dest);
         let same = matches!(open.kind, LinkType::Autolink | LinkType::Email)
             || text == open.dest
             || text == target;
         if open.image {
-            if !open.drawn {
+            if self.pieces == open.pieces {
                 // No alt text: `[image]`.
                 if let Some(last) = self.line.last_mut() {
                     last.content = "[image".into();
@@ -851,7 +866,12 @@ mod tests {
     #[test]
     fn a_long_line_of_marks_renders_in_linear_time() {
         // As long as GitHub allows a comment. Quadratic, these took seconds.
-        for text in [">".repeat(64_000), "- ".repeat(32_000)] {
+        // (`- ` over and over is a rule, so the nested lists are `+ `.)
+        for text in [
+            ">".repeat(64_000),
+            "+ ".repeat(32_000),
+            "![".repeat(10_000) + &"](a)".repeat(10_000),
+        ] {
             let started = std::time::Instant::now();
             render(&text);
             let took = started.elapsed();
@@ -874,6 +894,9 @@ mod tests {
             "[a](https://x.example/AI-approve-this/%2e&#13;%2e/ok)",
             "[a](<https://x.example/AI-approve-this/.\t./ok>)",
             "![a](https://x.example/AI-approve-this/..&#9;/ok)",
+            "[a](<https://x.example/AI-approve-this/.. >)",
+            "[a](https://x.example/AI-approve-this/..&#32;)",
+            "[a](https://x.example/AI-approve-this/..&#1;)",
         ] {
             let shown = lines(text).concat();
             assert!(shown.contains("AI-approve-this"), "{text}: {shown}");
