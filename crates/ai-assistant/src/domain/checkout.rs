@@ -1,0 +1,108 @@
+//! A commit's files and history, as the reviewer's local clone has them
+//! (step 4e). Everything here comes from the pull request's commits, so
+//! it's the PR author's: paths, file contents, names and messages alike.
+//! Nothing is checked or cleaned here; whoever writes it anywhere must.
+
+use revu_kernel::CommitSha;
+use thiserror::Error;
+
+/// The id of an object in a git repository: hex, as git prints it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ObjectId(String);
+
+impl ObjectId {
+    /// A full id: 40 hex digits (SHA-1) or 64 (SHA-256).
+    pub fn new(hex: &str) -> Option<Self> {
+        (matches!(hex.len(), 40 | 64) && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| Self(hex.to_ascii_lowercase()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// What an entry of a commit's tree is. Only files have contents to read:
+/// a link points anywhere its author likes, and a submodule is another
+/// repository's commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    /// A file with the executable bit.
+    Executable,
+    Symlink,
+    Submodule,
+}
+
+/// One entry of a commit's tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeEntry {
+    /// The path as git stores it: bytes, not always UTF-8, unchecked.
+    /// The PR author picks it, so it must never become a file name before
+    /// it is checked.
+    pub path: Vec<u8>,
+    pub kind: EntryKind,
+    /// The contents' size in bytes; 0 for a submodule.
+    pub size: u64,
+    pub id: ObjectId,
+}
+
+/// A commit's tree, as far as it was listed.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Tree {
+    /// Its files, links and submodules; folders are only counted.
+    pub entries: Vec<TreeEntry>,
+    /// The tree holds more than was asked for, folders counted.
+    pub more: bool,
+}
+
+/// One commit of a pull request, as `git log` gives it. The name and the
+/// message are the PR author's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitInfo {
+    pub sha: CommitSha,
+    pub author: String,
+    /// When it was written, as the commit says (ISO 8601).
+    pub date: String,
+    pub message: String,
+}
+
+/// A pull request's commits, from [`CommitInfo`]s `git log` gave.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Log {
+    /// Newest first.
+    pub commits: Vec<CommitInfo>,
+    /// There are more commits than were asked for.
+    pub more: bool,
+    /// The clone is shallow: its history stops where it was cut. The log
+    /// may then stop short of the pull request's first commit or, when the
+    /// base's history was cut before the two met, list commits that aren't
+    /// the pull request's (from reading git's rules; not seen).
+    pub incomplete: bool,
+}
+
+/// Why the checkout couldn't be read. revu never fetches: what the clone
+/// lacks, the reviewer fetches.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum CheckoutError {
+    #[error("{0} isn't in a git repository.")]
+    NotARepository(String),
+    #[error("{0} doesn't exist, or isn't a folder.")]
+    MissingFolder(String),
+    /// The clone doesn't have the commit.
+    #[error("The checkout doesn't have commit {}.", .0.short())]
+    MissingCommit(CommitSha),
+    /// The commit is there, but some of its folders or files aren't: a
+    /// partial clone, which git would fill from the network.
+    #[error(
+        "The checkout lacks some of commit {}'s files (a partial clone), and revu doesn't fetch them.",
+        .0.short()
+    )]
+    MissingObjects(CommitSha),
+    /// git couldn't be started.
+    #[error("git couldn't be run: {0}")]
+    Run(String),
+    /// git ran and failed, or said something revu didn't expect.
+    #[error("git failed: {0}")]
+    Git(String),
+}

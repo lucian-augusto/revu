@@ -1,4 +1,5 @@
 mod ask;
+mod checkout;
 mod context;
 mod error;
 mod prompt;
@@ -7,6 +8,7 @@ mod session;
 pub use ask::{
     Ask, LINES_AROUND, LineAsk, MAX_LINE_CHARS, MAX_QUESTION_CHARS, Question, QuestionError,
 };
+pub use checkout::{CheckoutError, CommitInfo, EntryKind, Log, ObjectId, Tree, TreeEntry};
 pub use context::{ContextFile, Discussion, Missing, Remark, ReviewContext, Thread, ThreadLine};
 pub use error::AssistError;
 pub use prompt::{
