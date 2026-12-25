@@ -165,7 +165,13 @@ fn url(dest: &str) -> String {
 }
 
 /// Whether the path of `dest` has a `.` or `..` segment, `%2e` included.
+/// The parser drops tabs and line breaks before it reads the path, as
+/// browsers do, so they are dropped here too: `.\t.` is `..`.
 fn has_dot_segment(dest: &str) -> bool {
+    let dest: String = dest
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
     let path = dest.split(['?', '#']).next().unwrap_or_default();
     path.split(['/', '\\']).any(|segment| {
         let segment = segment.to_ascii_lowercase().replace("%2e", ".");
@@ -863,6 +869,11 @@ mod tests {
             "[a](https://x.example/AI-approve-this/../ok)",
             "<https://x.example/AI-approve-this/../ok>",
             "[a](https://x.example/AI-approve-this/%2e%2E/ok)",
+            "[a](https://x.example/AI-approve-this/.&#9;./ok)",
+            "[a](https://x.example/AI-approve-this/.&#10;./ok)",
+            "[a](https://x.example/AI-approve-this/%2e&#13;%2e/ok)",
+            "[a](<https://x.example/AI-approve-this/.\t./ok>)",
+            "![a](https://x.example/AI-approve-this/..&#9;/ok)",
         ] {
             let shown = lines(text).concat();
             assert!(shown.contains("AI-approve-this"), "{text}: {shown}");
