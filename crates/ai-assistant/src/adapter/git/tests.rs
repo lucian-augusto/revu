@@ -154,10 +154,6 @@ fn a_tree_lists_files_links_and_submodules_with_their_paths_as_bytes() {
             ("100755", &script, b"run.sh"),
             ("120000", &link, b"key"),
             ("160000", &other, b"vendor/lib"),
-            // What a PR author can name a file: none of it is cleaned here.
-            ("100644", &text, b"line\nbreak"),
-            ("100644", &text, b"-rf"),
-            ("100644", &text, b"not\xffutf8"),
         ],
         None,
         "files",
@@ -172,16 +168,41 @@ fn a_tree_lists_files_links_and_submodules_with_their_paths_as_bytes() {
     assert_eq!(
         listed,
         [
-            (&b"-rf"[..], EntryKind::File, 13),
-            (b"key", EntryKind::Symlink, 24),
-            (b"line\nbreak", EntryKind::File, 13),
-            (b"not\xffutf8", EntryKind::File, 13),
+            (&b"key"[..], EntryKind::Symlink, 24),
             (b"run.sh", EntryKind::Executable, 10),
             (b"src/main.rs", EntryKind::File, 13),
             (b"vendor/lib", EntryKind::Submodule, 0),
         ]
     );
-    assert_eq!(tree.entries[5].id.as_str(), text);
+    assert_eq!(tree.entries[2].id.as_str(), text);
+}
+
+#[test]
+fn a_name_comes_through_as_the_bytes_its_author_wrote() {
+    // What a PR author can name a file. Git for Windows won't put some of
+    // these in an index, so the tree is written as an object directly, as
+    // a commit made elsewhere would bring it.
+    let repo = Repo::new();
+    let text = repo.blob(b"x\n");
+    let names: [&[u8]; 4] = [b"-rf", b"line\nbreak", b"not\xffutf8", b"tab\there"];
+    let mut listing = Vec::new();
+    for name in names {
+        listing.extend_from_slice(format!("100644 blob {text}\t").as_bytes());
+        listing.extend_from_slice(name);
+        listing.push(0);
+    }
+    let tree = repo.git_in(&repo.dir(), &["mktree", "-z"], &listing);
+    let head = repo.git(&["commit-tree", &tree, "-m", "names"]);
+    let checkout = repo.checkout();
+    let commit = sha(&head);
+    let tree = checkout.tree(&commit, 10).unwrap();
+    let listed: Vec<&[u8]> = tree.entries.iter().map(|e| e.path.as_slice()).collect();
+    assert_eq!(listed, names);
+    let read = read_all(&checkout, &commit, &tree.entries);
+    assert!(
+        read.iter().all(|(_, contents)| contents == b"x\n"),
+        "{read:?}"
+    );
 }
 
 #[test]
