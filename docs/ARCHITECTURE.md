@@ -413,8 +413,9 @@ sorting compares them the same way (`text::visible`), so a hidden character can'
 finds them as drawn too, so one can't hide a word from it. Each screen's tests render it with
 `view::hostile::text(marker)` in every such field, each with its own marker, and call `hostile::assert_safe` with those markers: it fails if a hostile character is drawn or a marker is missing.
 
-**Markdown.** Descriptions and comments on the Summary are rendered by `view::markdown` (with
-`pulldown-cmark`): headings and bold in bold, italics, code in yellow, lists and quotes with their marks
+**Markdown.** Descriptions and posted comments, on the Summary and on the Files tab, are rendered
+by `view::markdown` (with `pulldown-cmark`; your own drafts stay as written): headings and
+bold in bold, italics, code in yellow, lists and quotes with their marks
 (`•`, `1.`, `▎`). Past 8 levels of nesting, no more marks are built or drawn, and marks take at most half
 the width, so deep nesting costs neither memory nor room for the text. Every piece of text still goes
 through `plain`, and every row still starts with the gutter, so a Markdown heading can't pass for one of
