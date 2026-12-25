@@ -404,15 +404,21 @@ finds them as drawn too, so one can't hide a word from it. Each screen's tests r
 
 **Markdown.** Descriptions and comments on the Summary are rendered by `view::markdown` (with
 `pulldown-cmark`): headings and bold in bold, italics, code in yellow, lists and quotes with their marks
-(`•`, `1.`, `▎`), nested at most 8 deep and in at most half the width. Every piece of text still goes
+(`•`, `1.`, `▎`). Past 8 levels of nesting, no more marks are built or drawn, and marks take at most half
+the width, so deep nesting costs neither memory nor room for the text. Every piece of text still goes
 through `plain`, and every row still starts with the gutter, so a Markdown heading can't pass for one of
-revu's own (it is never drawn in their colour). **Nothing GitHub hides is hidden**, as it may carry text
-meant for the AI rather than the reviewer: raw HTML and its comments, link titles, link definitions and a
-code block's info string are all shown as written. A link shows where it goes, as `text (url)`, and is
-never a terminal hyperlink (OSC 8), so its text can't hide its target; an image is shown as
-`[image: alt] (url)` and never fetched. A URL is shown as a browser would send it (`url::Url`), so a
-look-alike letter in its host shows as `xn--…`, and cut past 200 characters. Line breaks stay as written
-and tables stay as text.
+revu's own (it is never drawn in their colour). **No text GitHub hides is hidden**, as it may carry text
+meant for the AI rather than the reviewer: raw HTML and its comments, link titles and a code block's info
+string are shown, and so is every source line the parser draws nothing for, at any depth (link
+definitions, a repeated one included), as written without its quote or list marks. Only markup itself
+isn't drawn: emphasis marks, escaping backslashes, and a reference link's label (its definition shows). A
+link shows where it goes, as `text (url)`, and is never a terminal hyperlink (OSC 8), so its text can't
+hide its target; an image is shown as `[image: alt] (url)` and never fetched. A link's or image's
+address is shown as a browser would send it (`url::Url`), so a look-alike letter in its host shows as
+`xn--…`, and past 200 characters it is cut, saying how many more there were (`… (+312 characters)`).
+Addresses written as text, a bare URL or a link definition, are shown as typed, cleaned. Line breaks
+stay as written (a `\r\n` one too) and tables stay as text. The fuzz target `markdown` takes inputs as
+long as GitHub allows (64 KiB).
 
 ### Where the code lives
 
