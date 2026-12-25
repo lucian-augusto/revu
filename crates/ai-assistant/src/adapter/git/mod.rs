@@ -120,11 +120,9 @@ impl GitCheckout {
 
     fn spawn(&self, mut command: Command) -> Result<Child, CheckoutError> {
         command.spawn().map_err(|e| match e.kind() {
-            // Starting in a folder that isn't there fails the same way as
-            // a program that isn't.
-            io::ErrorKind::NotFound if !self.dir.is_dir() => {
-                CheckoutError::MissingFolder(self.dir.display().to_string())
-            }
+            // Starting in a folder that isn't there fails as a program that
+            // isn't (or, on Windows, as an invalid folder name).
+            _ if !self.dir.is_dir() => CheckoutError::MissingFolder(self.dir.display().to_string()),
             io::ErrorKind::NotFound => {
                 CheckoutError::Run("it isn't installed, or isn't on your PATH.".into())
             }
