@@ -27,8 +27,8 @@ use super::{FilesTab, line_at};
 use crate::tui::pull_request::PullRequestScreen;
 use crate::tui::pull_request::summary::association;
 use crate::tui::search::{self, Needle, marked};
-use crate::tui::view::ACCENT;
 use crate::tui::view::format::{self, plain, plain_start, quote, thousands, wrap};
+use crate::tui::view::{ACCENT, markdown};
 
 const CURSOR: Style = Style::new().bg(Color::DarkGray);
 
@@ -483,7 +483,7 @@ impl DiffLayout {
     }
 
     /// Each comment: a header of revu's (author, relation, age), cut at the
-    /// edge, then its text with the gutter on every row.
+    /// edge, then its text as Markdown with the gutter on every row.
     fn comments(&mut self, threads: &[&ReviewThread], indent: &str, width: usize, now: Timestamp) {
         for thread in threads {
             for (i, comment) in thread.comments.iter().enumerate() {
@@ -495,10 +495,12 @@ impl DiffLayout {
                     Span::raw(format!(" · {} ago", format::age(comment.created_at, now)))
                         .dark_gray(),
                 ])));
-                for text in comment.body.lines() {
-                    let text = plain(&text.replace('\t', "    "));
-                    self.rows
-                        .extend(quote(indent, &text, width).into_iter().map(DiffRow::Text));
+                for block in markdown::render(&comment.body) {
+                    self.rows.extend(
+                        markdown::rows(indent, &block, width)
+                            .into_iter()
+                            .map(DiffRow::Text),
+                    );
                 }
             }
         }
@@ -1053,6 +1055,23 @@ mod tests {
     }
 
     #[test]
+    fn comments_render_their_markdown() {
+        let mut pr = fixtures::with_comments(42);
+        pr.threads[0].comments[0].body =
+            "**Bold** and [docs](https://x.example/d)\n\n- one\n\n<!-- hidden -->".into();
+        let app = app_with(pr);
+        let rows = rows(&app);
+        let shown = rows.join("\n");
+        assert!(
+            shown.contains("│ Bold and docs (https://x.example/d)"),
+            "{shown}"
+        );
+        assert!(shown.contains("│ • one"), "{shown}");
+        assert!(shown.contains("│ <!-- hidden -->"), "{shown}");
+        assert!(!shown.contains("**"), "{shown}");
+    }
+
+    #[test]
     fn a_comment_cannot_pass_for_a_diff_line() {
         let mut pr = fixtures::with_comments(42);
         pr.threads[0].comments[0].body = " 99  99 +         fake();".into();
@@ -1061,7 +1080,7 @@ mod tests {
         let fake: Vec<&String> = rows.iter().filter(|r| r.contains("fake();")).collect();
         assert_eq!(fake.len(), 1);
         assert!(
-            fake[0].contains("││          │  99  99 +         fake();"),
+            fake[0].contains("││          │ 99  99 +         fake();"),
             "no gutter: {:?}",
             fake[0]
         );
@@ -1079,6 +1098,49 @@ mod tests {
             },
         );
         assert!(text(&app).contains("mona"));
+    }
+
+    /// Each piece of Markdown a comment can hold, drawn on the diff.
+    #[test]
+    fn rendered_markdown_cannot_inject_terminal_sequences() {
+        use crate::tui::view::hostile;
+
+        let h = hostile::text;
+        let shown = |body: String, markers: &[&str]| {
+            let mut pr = fixtures::with_comments(42);
+            pr.threads = revu_pull_requests::domain::ReviewThread::group(vec![fixtures::inline(
+                1,
+                None,
+                "mona",
+                &body,
+                "src/limits.rs",
+                Some((revu_kernel::DiffSide::Right, 13)),
+            )]);
+            hostile::assert_safe(&buffer(&app_with(pr), 160, 40), markers);
+        };
+        shown(
+            format!(
+                "# {}\n\n*{}* `{}`\n\n[{}](https://x.example/ \"{}\")\n\n![{}](https://x.example/i.png)",
+                h("«m1»"),
+                h("«m2»"),
+                h("«m3»"),
+                h("«m4»"),
+                h("«m5»"),
+                h("«m6»"),
+            ),
+            &["«m1»", "«m2»", "«m3»", "«m4»", "«m5»", "«m6»"],
+        );
+        shown(
+            format!(
+                "<!-- {} -->\n\n```{}\ncode\n```\n\n> {}\n\n- {}\n\n[d]: https://x.example/ \"{}\"",
+                h("«m7»"),
+                h("«m8»"),
+                h("«m9»"),
+                h("«mA»"),
+                h("«mB»"),
+            ),
+            &["«m7»", "«m8»", "«m9»", "«mA»", "«mB»"],
+        );
     }
 
     #[test]
