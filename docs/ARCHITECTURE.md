@@ -252,9 +252,11 @@ message, the agent is told its folder is empty, so it doesn't spend tool uses lo
 A question can be about one line of the diff (`Ask::AboutLine` with a `LineAsk`): the line's
 `path:line` and side, the commit the reviewer saw it on, up to 10 diff lines on each side of it, each cut
 at 500 characters, and the question, or none to have the line explained. The line and its diff are the
-pull request's text, so they go inside the data frame, the line marked `>>`. On a first turn that frame
-also holds the whole pull request. In a session that already has it, they are framed with tags of their
-own, with a fresh code, and only the question follows.
+pull request's text, so they are framed as data, cleaned before they are cut, the line marked `>>`. They
+have the message's last frame to themselves, and the ask names it: on a first turn the pull request's
+frame comes before it, and text in there that looks like a line asked about can't pass for it, since it
+can't close its frame. In a session that already has the pull request, only that frame comes, with a
+fresh code, then the question. The transcript names the line with its path cleaned.
 
 A turn that reaches its spending limit ends `Capped`, not failed: the reviewer may let it continue
 (`Ask::Continue`), which resumes the session asking it to carry on where it stopped. Claude Code checks
