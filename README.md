@@ -68,9 +68,10 @@ order = "descending"  # optional: ascending if left out
 
 Saving changes only those two lines: your comments, layout and other sections stay as you wrote them.
 
-The AI assistant stops a turn that reaches its spending cap, and asks before going on. The cap is in
-dollars at API prices, as Claude Code counts them; on a Claude plan it counts against the plan's usage
-instead of being billed. It is $1.00 per turn unless you set it, anywhere from 0.01 to 20, and it can't be
+The AI assistant stops a turn that reaches its spending cap, and asks before going on. Claude Code
+checks the cap between steps, so a turn can go past it by one step: with a small cap, by several times
+the cap. The cap is in dollars at API prices, as Claude Code counts them; on a Claude plan it counts
+against the plan's usage instead of being billed. It is $1.00 per turn unless you set it, anywhere from 0.01 to 20, and it can't be
 turned off:
 
 ```toml

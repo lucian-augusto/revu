@@ -140,7 +140,7 @@ async fn a_turn_runs_locked_down_in_its_own_folder() {
             AgentEvent::Text("Looks fine.".into()),
             AgentEvent::Finished {
                 turns: Some(2),
-                cost_usd: Some(0.05)
+                total_usd: Some(0.05)
             },
         ]
     );
@@ -310,8 +310,7 @@ async fn it_is_stopped_past_the_tool_limit() {
 
 #[tokio::test]
 async fn the_spending_limit_is_passed_and_explained() {
-    let over =
-        r#"{"type":"result","subtype":"error_max_budget_usd","is_error":true,"num_turns":9}"#;
+    let over = r#"{"type":"result","subtype":"error_max_budget_usd","is_error":true,"num_turns":9,"total_cost_usd":0.31}"#;
     let fake = Fake::new(&prints(&[INIT, over]));
     let limits = Limits {
         max_budget_usd: 0.25,
@@ -319,7 +318,15 @@ async fn the_spending_limit_is_passed_and_explained() {
     };
     let events = collect(fake.agent(limits).run(turn(None)).unwrap()).await;
     // Not a failure: the reviewer may let it continue.
-    assert_eq!(events.last(), Some(&AgentEvent::Capped { cap_usd: 0.25 }));
+    // What it spent comes too: the limit is checked between steps, so a
+    // turn can pass it.
+    assert_eq!(
+        events.last(),
+        Some(&AgentEvent::Capped {
+            cap_usd: 0.25,
+            total_usd: Some(0.31)
+        })
+    );
     assert!(fake.log("args").contains("--max-budget-usd\n0.25\n"));
 }
 

@@ -14,7 +14,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Padding, Paragraph};
-use revu_ai_assistant::domain::{AgentSession, Entry, Status as AgentStatus};
+use revu_ai_assistant::domain::{AgentSession, Cost, Entry, Status as AgentStatus};
 use revu_editor::EditorView;
 use revu_pull_requests::domain::PullRequest;
 
@@ -153,7 +153,7 @@ pub fn transcript_rows(session: &AgentSession, width: usize) -> Vec<Line<'static
                     Span::raw(used).dark_gray(),
                 ]));
             }
-            Entry::Finished { turns, cost_usd } => {
+            Entry::Finished { turns, cost } => {
                 label(&mut rows, &mut speaker, Speaker::Revu);
                 let mut done = " ✓ Done".to_owned();
                 match turns {
@@ -161,16 +161,20 @@ pub fn transcript_rows(session: &AgentSession, width: usize) -> Vec<Line<'static
                     Some(n) => done.push_str(&format!(" · {n} steps")),
                     None => {}
                 }
-                if let Some(cost) = cost_usd {
-                    done.push_str(&format!(" · ${cost:.2}"));
-                }
+                done.push_str(&spent(*cost));
                 rows.push(Line::default());
                 rows.push(Line::from(done).dark_gray());
             }
-            Entry::Capped { cap_usd } => {
+            Entry::Capped { cap_usd, cost } => {
                 label(&mut rows, &mut speaker, Speaker::Revu);
                 rows.push(Line::default());
-                rows.push(Line::from(format!(" ■ Stopped at the ${cap_usd:.2} cap.")).yellow());
+                rows.push(
+                    Line::from(format!(
+                        " ■ Stopped at the ${cap_usd:.2} cap{}",
+                        spent(*cost)
+                    ))
+                    .yellow(),
+                );
             }
             Entry::Failed(why) => {
                 label(&mut rows, &mut speaker, Speaker::Revu);
@@ -194,6 +198,25 @@ pub fn transcript_rows(session: &AgentSession, width: usize) -> Vec<Line<'static
     rows
 }
 
+/// What a turn cost, for its last line: the turn's share, and the
+/// conversation's total once there was more than one turn.
+fn spent(cost: Option<Cost>) -> String {
+    let Some(Cost {
+        turn_usd,
+        total_usd,
+    }) = cost
+    else {
+        return String::new();
+    };
+    let turn = format!("{turn_usd:.2}");
+    let total = format!("{total_usd:.2}");
+    if turn == total {
+        format!(" · ${turn}")
+    } else {
+        format!(" · ${turn} · ${total} in all")
+    }
+}
+
 /// What the tab says before the first turn.
 fn intro(app: &App, width: usize) -> Vec<Line<'static>> {
     let cap = app.cost_cap.dollars();
@@ -207,8 +230,9 @@ fn intro(app: &App, width: usize) -> Vec<Line<'static>> {
         "Enter, then type a question: ask about it.".to_owned(),
         String::new(),
         format!(
-            "Each turn stops at ${cap:.2} and asks before going on (max_cost_per_turn in \
-             the config). Leaving the pull request doesn't stop it."
+            "Each turn stops after the step that reaches ${cap:.2}, so it can spend a little \
+             more, and asks before going on (max_cost_per_turn in the config). Leaving the \
+             pull request doesn't stop it."
         ),
     ];
     let room = width.saturating_sub(2).max(1);
@@ -248,13 +272,13 @@ fn now(
     }
     if conversation.offer_continue && session.can_continue() {
         let cap = match session.transcript().last() {
-            Some(Entry::Capped { cap_usd }) => *cap_usd,
+            Some(Entry::Capped { cap_usd, .. }) => *cap_usd,
             _ => app.cost_cap.dollars(),
         };
         return say(
             format!(
-                "Stopped at the ${cap:.2} cap. Enter: continue, for up to ${cap:.2} more · \
-                 Esc: leave it here"
+                "Stopped at the ${cap:.2} cap. Enter: continue, with the same cap · Esc: leave \
+                 it here"
             ),
             Style::new().yellow().bold(),
         );
@@ -332,7 +356,10 @@ mod tests {
         let shown = screen(&app);
         assert!(shown.contains("3 Assistant"), "{shown}");
         assert!(shown.contains("Enter, then Enter again: review the whole pull request."));
-        assert!(shown.contains("Each turn stops at $20.00"), "{shown}");
+        assert!(
+            shown.contains("Each turn stops after the step that reaches $20.00, so it can"),
+            "{shown}"
+        );
         assert!(shown.contains("Enter or i to ask"), "{shown}");
     }
 
@@ -352,7 +379,7 @@ mod tests {
             &mut app,
             AgentEvent::Finished {
                 turns: Some(3),
-                cost_usd: Some(0.4213),
+                total_usd: Some(0.4213),
             },
         );
         let shown = screen(&app);
@@ -366,6 +393,23 @@ mod tests {
         ] {
             assert!(shown.contains(expected), "{expected:?} in:\n{shown}");
         }
+        assert!(!shown.contains("in all"), "one turn has no total:\n{shown}");
+
+        // The agent reports the conversation's total: the next turn shows
+        // its own share, then the total.
+        ask(&mut app, Ask::FullReview).unwrap();
+        event(
+            &mut app,
+            AgentEvent::Finished {
+                turns: Some(1),
+                total_usd: Some(0.4613),
+            },
+        );
+        let shown = screen(&app);
+        assert!(
+            shown.contains(" ✓ Done · 1 step · $0.04 · $0.46 in all"),
+            "{shown}"
+        );
     }
 
     #[test]
@@ -380,12 +424,21 @@ mod tests {
             &mut app,
             AgentEvent::Started(SessionId::parse("s-1").unwrap()),
         );
-        event(&mut app, AgentEvent::Capped { cap_usd: 1.0 });
+        event(
+            &mut app,
+            AgentEvent::Capped {
+                cap_usd: 1.0,
+                total_usd: Some(1.2),
+            },
+        );
         let shown = screen(&app);
-        assert!(shown.contains("■ Stopped at the $1.00 cap."), "{shown}");
+        assert!(
+            shown.contains("■ Stopped at the $1.00 cap · $1.20"),
+            "{shown}"
+        );
         assert!(
             shown.contains(
-                "Stopped at the $1.00 cap. Enter: continue, for up to $1.00 more · Esc: leave it here"
+                "Stopped at the $1.00 cap. Enter: continue, with the same cap · Esc: leave it here"
             ),
             "{shown}"
         );
@@ -413,7 +466,7 @@ mod tests {
             &mut app,
             AgentEvent::Finished {
                 turns: None,
-                cost_usd: None,
+                total_usd: None,
             },
         );
         let shown = screen(&app);
@@ -430,7 +483,7 @@ mod tests {
             &mut app,
             AgentEvent::Finished {
                 turns: None,
-                cost_usd: None,
+                total_usd: None,
             },
         );
         assert!(!screen(&app).contains("changed since"));

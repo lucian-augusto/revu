@@ -515,10 +515,14 @@ impl Inner {
                 cost_usd,
                 message,
             } => Ok(if subtype == "success" && !is_error {
-                AgentEvent::Finished { turns, cost_usd }
+                AgentEvent::Finished {
+                    turns,
+                    total_usd: cost_usd,
+                }
             } else if subtype == "error_max_budget_usd" {
                 AgentEvent::Capped {
                     cap_usd: self.limits.max_budget_usd,
+                    total_usd: cost_usd,
                 }
             } else {
                 AgentEvent::Failed(match subtype.as_str() {

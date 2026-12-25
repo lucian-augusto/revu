@@ -157,7 +157,7 @@ fn ended(app: &mut App, id: &PullRequestRef) {
         return;
     }
     app.status = Some(match conversation.session.transcript().last() {
-        Some(Entry::Capped { cap_usd }) => Notice::info(format!(
+        Some(Entry::Capped { cap_usd, .. }) => Notice::info(format!(
             "The assistant stopped at the ${cap_usd:.2} cap on {id}: its Assistant tab asks \
              whether to go on."
         )),
@@ -349,7 +349,7 @@ mod tests {
             1,
             AgentEvent::Finished {
                 turns: None,
-                cost_usd: None,
+                total_usd: None,
             },
         );
         assert_eq!(working(&app), 0);
@@ -413,7 +413,7 @@ mod tests {
             turn,
             AgentEvent::Finished {
                 turns: None,
-                cost_usd: None,
+                total_usd: None,
             },
         );
     }
@@ -471,7 +471,14 @@ mod tests {
         let mut app = app();
         ask(&mut app, Ask::FullReview).unwrap();
         event(&mut app, 1, AgentEvent::Started(session("s-1")));
-        event(&mut app, 1, AgentEvent::Capped { cap_usd: 1.0 });
+        event(
+            &mut app,
+            1,
+            AgentEvent::Capped {
+                cap_usd: 1.0,
+                total_usd: None,
+            },
+        );
         assert_eq!(mark(&app, &id(1)), Some(Mark::AtTheCap));
         assert_eq!(
             status(&app),

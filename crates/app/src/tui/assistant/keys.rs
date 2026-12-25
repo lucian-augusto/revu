@@ -230,7 +230,14 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Enter);
         event(&mut app, 1, AgentEvent::Started(session("s-1")));
-        event(&mut app, 1, AgentEvent::Capped { cap_usd: 1.0 });
+        event(
+            &mut app,
+            1,
+            AgentEvent::Capped {
+                cap_usd: 1.0,
+                total_usd: None,
+            },
+        );
         app
     }
 
