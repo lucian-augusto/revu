@@ -81,6 +81,10 @@ Every full review has a security section, even a short one. Build it on a threat
    network request, the screen, a model's prompt, a write to a remote service.
 3. **Say what holds and why** (`path:line`, a type, a test), then the findings, ranked by real
    risk, not theoretical risk.
+4. **Bound each claim by what you checked.** Name what it rests on (the paths, inputs or code you
+   read) and say "not checked" for what lies beyond them. A claim stated wider than its evidence
+   is worse than no claim: write "the three callers in the diff pass only checked paths; callers
+   outside it: not checked", not "every path is checked".
 
 Prefer fixes that make the bug impossible to write over "be careful": validated types at the
 boundary, secret wrappers that won't print, allow-lists over block-lists, URLs and paths built
@@ -101,6 +105,20 @@ For each finding, decide its severity and where it belongs.
   gives a false reason.
 - **OPTIONAL**: a nice-to-have.
 - **Note, no change needed**: something the reviewer should know.
+
+**Grade by the impact if it's true.** Many real problems are plain from reading, so never lower a
+grade because you couldn't run anything. The scenario only has to be plausible; what must be
+certain is the wrong result once it happens. Beside the grade, say what it rests on, without
+lowering it:
+- **certain from the code**: quote the lines (`path:line`) that make the wrong result certain;
+- **from how <dependency> behaves**: name it (git, a library, the operating system, GitHub's API)
+  and what it does that matters;
+- **depends on <what you can't see>**: name it (a version, a setting, code outside what you can
+  read) and the check that settles it. These checks come first in the Verdict.
+
+For example: "MEDIUM, from how git behaves (`ls-tree -r` prints no line for a folder without
+`-t`): a tree of nested folders, a few kilobytes, keeps git running for hours before the limit is
+reached".
 
 Where: **here** (in this pull request), **here or issue** (the author's call), or **later (not a
 request)**, advice for planned follow-up work.
@@ -137,10 +155,11 @@ Analysis only when it has nothing to say.
 "not checked: <reason>".>
 
 **Security** (threat model: <who controls which input>):
-- **<Claim>.** <Why it holds, with path:line.>
+- **<Claim>.** <Why it holds, with path:line; what it rests on, and "not checked:" beyond it.>
 
-**Finding 1, <SEVERITY> (<where>): <the problem in one line>.**
-- **What happens:** <a concrete scenario: the input or state, then the wrong result.>
+**Finding 1, <SEVERITY>, <what it rests on> (<where>): <the problem in one line>.**
+- **What happens:** <a plausible scenario: the input or state, then the wrong result; the lines,
+  the dependency's behaviour, or the check that settles it.>
 - **Why it matters:** <the consequence for users or for security.>
 - **Fix:** <one preferred fix; an alternative if useful.>
 - **Test:** <the test that would catch it.>
@@ -151,7 +170,8 @@ Analysis only when it has nothing to say.
 
 ## Verdict
 
-**<The same verdict>** <One sentence: which findings must be done, which are optional.>
+**<The same verdict>** <One sentence: first the checks that settle a "depends on" finding, then
+which findings must be done, which are optional.>
 ```
 
 The verdict is one of these, word for word:
@@ -160,7 +180,8 @@ The verdict is one of these, word for word:
   fix, with no new review needed after.
 - **Request changes.** Any HIGH, or MEDIUM items that need another look after the fix.
 
-OPTIONAL items and notes never change the verdict.
+The grades decide the verdict, whatever they rest on: a HIGH that depends on a check asks for
+changes until the check clears it. OPTIONAL items and notes never change the verdict.
 
 ## Answering a question
 
