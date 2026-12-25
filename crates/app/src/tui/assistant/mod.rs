@@ -51,6 +51,9 @@ pub struct AssistantTab {
     /// The diff line the question is about (`A` on the Files tab), with
     /// no question yet: sent with the next one.
     pub about: Option<LineAsk>,
+    /// Backspace dropped `about`, and only Backspace has come since: the
+    /// note that says so is shown again, so a held Backspace keeps it.
+    pub dropped: bool,
     /// The question line takes the keys.
     pub typing: bool,
     /// First row shown, unless `follow`.
@@ -67,6 +70,7 @@ impl Default for AssistantTab {
         Self {
             line: question_line(),
             about: None,
+            dropped: false,
             typing: false,
             scroll: 0,
             follow: true,

@@ -61,6 +61,7 @@ pub fn ask_about_line(app: &mut App) {
                 None,
             );
             screen.assistant.about = Some(about);
+            screen.assistant.dropped = false;
             screen.assistant.typing = true;
             screen.assistant.follow = true;
             screen.tab = PullRequestTab::Assistant;
@@ -76,13 +77,20 @@ pub fn on_typing_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
         return Vec::new();
     };
     let tab = &mut screen.assistant;
+    if key.code != KeyCode::Backspace {
+        tab.dropped = false;
+    }
     match key.code {
         KeyCode::Esc => tab.typing = false,
         // Backspace with nothing typed lets the line asked about go. Said
         // in the status bar, as a held Backspace can get here unawares,
-        // and Enter then starts a full review.
-        KeyCode::Backspace if tab.line.text().is_empty() && tab.about.is_some() => {
+        // and Enter then starts a full review; said again while Backspace
+        // goes on, since every key clears the status bar.
+        KeyCode::Backspace
+            if tab.line.text().is_empty() && (tab.about.is_some() || tab.dropped) =>
+        {
             tab.about = None;
+            tab.dropped = true;
             app.status = Some(Status::info(
                 "No longer about the line: Enter with nothing typed reviews the whole pull \
                  request. A on a line attaches one again.",
@@ -575,11 +583,16 @@ mod tests {
         assert_eq!(status(&app), "");
         press(&mut app, KeyCode::Backspace);
         assert_eq!(attached(&mut app), None);
-        assert_eq!(
-            status(&app),
-            "No longer about the line: Enter with nothing typed reviews the whole pull request. \
-             A on a line attaches one again."
-        );
+        let note = "No longer about the line: Enter with nothing typed reviews the whole pull \
+                    request. A on a line attaches one again.";
+        assert_eq!(status(&app), note);
+        // A held Backspace keeps it; any other key lets it go.
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(status(&app), note);
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(status(&app), "");
         let effects = press(&mut app, KeyCode::Enter);
         assert_eq!(asked(&effects), &Ask::FullReview);
     }
