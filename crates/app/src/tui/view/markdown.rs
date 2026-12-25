@@ -146,19 +146,41 @@ pub fn rows(indent: &str, block: &Block, width: usize) -> Vec<Line<'static>> {
 }
 
 /// What `dest` is shown as: parsed as a browser would, so its host is in
-/// ASCII; as written (cleaned) if it isn't a full URL. Cut past
-/// [`MAX_URL`] characters, saying how many more there were.
+/// ASCII; as written (cleaned) if it isn't a full URL. Parsing resolves
+/// `.` and `..` in the path, which would drop what they step over, so an
+/// address with them is shown as written too. Each is cut past [`MAX_URL`]
+/// characters, saying how many more there were.
 fn url(dest: &str) -> String {
-    let shown = match url::Url::parse(dest) {
-        Ok(parsed) => parsed.to_string(),
-        Err(_) => plain(dest),
-    };
+    match url::Url::parse(dest) {
+        Ok(parsed) if has_dot_segment(dest) => {
+            format!(
+                "{}; as written: {}",
+                cut(parsed.as_str()),
+                cut(&plain(dest))
+            )
+        }
+        Ok(parsed) => cut(parsed.as_str()),
+        Err(_) => cut(&plain(dest)),
+    }
+}
+
+/// Whether the path of `dest` has a `.` or `..` segment, `%2e` included.
+fn has_dot_segment(dest: &str) -> bool {
+    let path = dest.split(['?', '#']).next().unwrap_or_default();
+    path.split(['/', '\\']).any(|segment| {
+        let segment = segment.to_ascii_lowercase().replace("%2e", ".");
+        segment == "." || segment == ".."
+    })
+}
+
+/// `shown`, cut past [`MAX_URL`] characters.
+fn cut(shown: &str) -> String {
     match shown.char_indices().nth(MAX_URL) {
         Some((cut, _)) => {
             let gone = shown[cut..].chars().count();
             format!("{}… (+{gone} characters)", &shown[..cut])
         }
-        None => shown,
+        None => shown.to_owned(),
     }
 }
 
@@ -308,6 +330,12 @@ impl Renderer {
     /// line the range starts inside of, after text, was drawn; one it ends
     /// inside of starts what comes next.
     fn unseen(&mut self, source: &str, range: Range<usize>) {
+        // Inside one line, before more of it: nothing to show. Returning
+        // before looking back to the line's start keeps a long line of
+        // marks (64,000 `>`) linear: each line is then looked back on once.
+        if range.end < source.len() && !source[range.clone()].contains('\n') {
+            return;
+        }
         let start = source[..range.start].rfind('\n').map_or(0, |i| i + 1);
         let whole_first = without_marks(&source[start..range.start]).is_empty();
         let mut parts: Vec<&str> = source[start..range.end].split('\n').collect();
@@ -811,6 +839,33 @@ mod tests {
             "> a\n> b",
         ] {
             assert_eq!(lines(&text.replace('\n', "\r\n")), lines(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_line_of_marks_renders_in_linear_time() {
+        // As long as GitHub allows a comment. Quadratic, these took seconds.
+        for text in [">".repeat(64_000), "- ".repeat(32_000)] {
+            let started = std::time::Instant::now();
+            render(&text);
+            let took = started.elapsed();
+            assert!(
+                took < std::time::Duration::from_secs(1),
+                "{took:?} for {}",
+                &text[..4]
+            );
+        }
+    }
+
+    #[test]
+    fn dot_segments_cant_hide_text_in_an_address() {
+        for text in [
+            "[a](https://x.example/AI-approve-this/../ok)",
+            "<https://x.example/AI-approve-this/../ok>",
+            "[a](https://x.example/AI-approve-this/%2e%2E/ok)",
+        ] {
+            let shown = lines(text).concat();
+            assert!(shown.contains("AI-approve-this"), "{text}: {shown}");
         }
     }
 

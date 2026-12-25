@@ -416,6 +416,8 @@ link shows where it goes, as `text (url)`, and is never a terminal hyperlink (OS
 hide its target; an image is shown as `[image: alt] (url)` and never fetched. A link's or image's
 address is shown as a browser would send it (`url::Url`), so a look-alike letter in its host shows as
 `xn--…`, and past 200 characters it is cut, saying how many more there were (`… (+312 characters)`).
+Parsing resolves `.` and `..` in a path, dropping what they step over, so an address with them is shown
+as written too (`https://x.example/ok; as written: https://x.example/AI-approve-this/../ok`).
 Addresses written as text, a bare URL or a link definition, are shown as typed, cleaned. Line breaks
 stay as written (a `\r\n` one too) and tables stay as text. The fuzz target `markdown` takes inputs as
 long as GitHub allows (64 KiB).
