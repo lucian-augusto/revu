@@ -268,7 +268,8 @@ turn the difference (`Cost`), and the tab shows both once there is more than one
 First adapter is **Claude Code headless**: `claude -p --output-format stream-json --verbose`.
 - The prompt is sent on stdin, so large diffs never hit argv limits.
 - `--resume <session_id>` is used for follow-up questions.
-- The session's working directory is the local checkout when one is configured, otherwise a scratch dir.
+- The session's working directory is always a scratch dir revu made, never the reviewer's clone. With a local
+  checkout (4e), revu copies the project as of the PR's head commit into it (see §7.1, *What the agent can run*).
 - Stdout JSON lines are mapped to `AgentEvent`s. When the UI cancels (drops the stream), the child process is killed.
 
 Later, a second adapter could call the Claude Messages API directly over raw HTTP,
@@ -318,14 +319,23 @@ no second, weaker setup.
   `git diff --no-index <any file> /dev/null` and `git blame --contents <file>` read files outside the checkout,
   and `-C`, `--git-dir` and `--work-tree` point git somewhere else.
 - Instead, revu runs git itself, with fixed arguments, and writes the results into the scratch dir for the agent to read:
-  the PR's diff, `git log` of its commits, and `git blame` of the changed files.
+  the project's files as of the PR's head commit and `git log` of its commits (`git blame` may come later: #137).
+  This is the `Checkout` port, and its adapter `adapter/git/`. It reads commits only (`ls-tree`, `cat-file --batch`,
+  `log`), never the working tree, so nothing uncommitted reaches the agent, and no filter or diff driver runs.
   Branch names, `.gitattributes` and the checkout's contents come from the PR author, so every call is pinned down:
   - Revisions are only validated `CommitSha` values, passed after `--end-of-options`; never branch names
     (a branch can be called `--output=…`).
   - `--no-ext-diff --no-textconv`, so `.gitattributes` can't pick a diff driver that runs a program.
   - `-c core.fsmonitor=false -c core.hooksPath=/dev/null`, so no configured helper or hook runs.
   - git starts with every `GIT_*` variable removed (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_CONFIG_*`, …),
-    so the environment can't point it elsewhere or add config.
+    so the environment can't point it elsewhere or add config: from an empty environment plus `PATH`, the home
+    and config folders (for the reviewer's own git config) and the temporary folder.
+  - `-c log.showSignature=false`, so no signature is checked with a program, and `-c safe.bareRepository=explicit`,
+    so git never takes a folder the PR wrote for a repository of its own.
+  - **Offline** (#19): in a partial or shallow clone, git fetches missing objects on its own. `-c protocol.allow=never`
+    refuses every transport, and `GIT_NO_LAZY_FETCH=1` keeps it from trying (a git older than 2.44 ignores it, and
+    the first one refuses). A missing object is then an error revu reports; it never fetches. Tests read a
+    `--filter=blob:none` clone, with and without `GIT_NO_LAZY_FETCH`, and check nothing was fetched.
 - So nothing that builds or runs project code (`cargo`, `npm`, `make`, test runners, build scripts) can run either.
 - **`gh` is not available to the agent.** It would give it the user's GitHub identity and a way to post.
   revu fetches PR data itself and passes it in the prompt, or writes it to the scratch dir.
