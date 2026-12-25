@@ -86,7 +86,8 @@ pub struct LineAsk {
 impl LineAsk {
     /// Each diff line as the diff shows it, sign first (`+`, `-` or a
     /// space). Of `before` and `after`, only the [`LINES_AROUND`] nearest
-    /// the line are kept, and each line is cut at [`MAX_LINE_CHARS`].
+    /// the line are kept; each line is cleaned, kept on one row, and cut
+    /// at [`MAX_LINE_CHARS`].
     pub fn new(
         anchor: LineAnchor,
         commit: CommitSha,
@@ -131,12 +132,14 @@ impl LineAsk {
     }
 }
 
-/// One diff line, cut at [`MAX_LINE_CHARS`] with "…" for the rest.
+/// One diff line, cleaned and kept on one row, then cut at
+/// [`MAX_LINE_CHARS`] with "…" for the rest: cleaned first, so hidden
+/// characters can't use up the room and push the code out.
 fn cut(line: &impl AsRef<str>) -> String {
-    let line = line.as_ref();
+    let line = clean_lines(line.as_ref()).replace('\n', " ");
     match line.char_indices().nth(MAX_LINE_CHARS) {
         Some((end, _)) => format!("{}…", &line[..end]),
-        None => line.to_owned(),
+        None => line,
     }
 }
 
@@ -210,5 +213,20 @@ mod tests {
         );
         assert!(short.after().is_empty());
         assert_eq!(short.question().map(Question::as_str), Some("Why?"));
+    }
+
+    #[test]
+    fn hidden_characters_dont_count_toward_the_cut() {
+        let hidden = format!("+{}evil()", "\u{200B}".repeat(MAX_LINE_CHARS));
+        let ask = LineAsk::new(
+            anchor(),
+            CommitSha::new("a".repeat(40)).unwrap(),
+            &[hidden.as_str()],
+            &hidden,
+            &[] as &[&str],
+            None,
+        );
+        assert_eq!(ask.line(), "+evil()");
+        assert_eq!(ask.before(), ["+evil()"]);
     }
 }
