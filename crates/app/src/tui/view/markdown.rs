@@ -52,6 +52,39 @@ impl Block {
     }
 }
 
+/// How other people's Markdown is shown: rendered, or as written (`M`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    Rendered,
+    Raw,
+}
+
+impl View {
+    /// The other view.
+    pub fn other(self) -> Self {
+        match self {
+            Self::Rendered => Self::Raw,
+            Self::Raw => Self::Rendered,
+        }
+    }
+}
+
+/// `text` as `view` shows it, one [`Block`] per line to draw. As written,
+/// each line is one block, cleaned, its tabs four spaces.
+pub fn blocks(text: &str, view: View) -> Vec<Block> {
+    match view {
+        View::Rendered => render(text),
+        View::Raw => text
+            .lines()
+            .map(|line| Block {
+                levels: Vec::new(),
+                spans: vec![Span::raw(plain(&line.replace('\t', "    ")))],
+            })
+            .collect(),
+    }
+}
+
 /// `text` as Markdown, one [`Block`] per line to draw.
 pub fn render(text: &str) -> Vec<Block> {
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
@@ -594,6 +627,22 @@ mod tests {
                 format!("{marks}{}", b.text())
             })
             .collect()
+    }
+
+    #[test]
+    fn the_raw_view_shows_each_line_as_written() {
+        let raw =
+            |text| -> Vec<String> { blocks(text, View::Raw).iter().map(Block::text).collect() };
+        assert_eq!(
+            raw("# **a** \\*\n\n  - [x](u)\n<!-- c -->\n\tb\u{202E}"),
+            ["# **a** \\*", "", "  - [x](u)", "<!-- c -->", "    b"]
+        );
+        let shown = blocks("> a\n- b", View::Raw);
+        assert!(
+            shown.iter().all(|b| b.levels.is_empty()),
+            "no marks: {shown:?}"
+        );
+        assert!(blocks("", View::Raw).is_empty());
     }
 
     fn style_of(markdown: &str, word: &str) -> Style {

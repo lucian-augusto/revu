@@ -10,6 +10,7 @@ use super::assistant::Conversation;
 use super::inbox::Inbox;
 use super::msg::Effect;
 use super::pull_request::PullRequestScreen;
+use super::view::markdown;
 use crate::config::CostCap;
 
 /// The whole UI state.
@@ -35,6 +36,9 @@ pub struct App {
     pub armed: Option<Confirm>,
     /// The assistant's spending cap per turn, as the config sets it.
     pub cost_cap: CostCap,
+    /// Other people's Markdown, rendered or as written (`M`): one switch
+    /// for the Summary and the Files tab, kept while revu runs.
+    pub markdown: markdown::View,
 }
 
 /// What a key asked to confirm.
@@ -77,6 +81,7 @@ impl App {
             conversations: HashMap::new(),
             armed: None,
             cost_cap: CostCap::DEFAULT,
+            markdown: markdown::View::Rendered,
         }
     }
 

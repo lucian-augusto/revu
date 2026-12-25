@@ -1,7 +1,8 @@
-//! Descriptions and comments, rendered as Markdown: written by anyone who
-//! can open a pull request or comment. Every row keeps the gutter, so it
-//! can't pass for one of revu's own lines, fits the width, and shows no
-//! character that `plain` hides. The first byte picks the width.
+//! Descriptions and comments, rendered as Markdown and as written (`M`):
+//! written by anyone who can open a pull request or comment. In both views
+//! every row keeps the gutter, so it can't pass for one of revu's own
+//! lines, fits the width, and shows no character that `plain` hides. The
+//! first byte picks the width.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -20,7 +21,9 @@ fuzz_target!(|data: &[u8]| {
     };
     // From the narrowest pane revu draws in to a wide terminal.
     let width = 12 + usize::from(first % 200);
-    for row in revu::fuzzing::markdown_rows(text, INDENT, width) {
+    let rendered = revu::fuzzing::markdown_rows(text, INDENT, width, false);
+    let raw = revu::fuzzing::markdown_rows(text, INDENT, width, true);
+    for row in rendered.into_iter().chain(raw) {
         assert!(
             row.starts_with(&format!("{INDENT}{GUTTER}")),
             "{row:?} in {text:?}"

@@ -49,6 +49,7 @@ pub fn draw(
     pr: &PullRequest,
     refreshing: Option<String>,
     draft: Option<&ReviewDraft>,
+    view: markdown::View,
 ) {
     let files = &screen.files;
     // The search line, under the tab while a search is on.
@@ -93,9 +94,10 @@ pub fn draw(
         let [list, diff] =
             Layout::horizontal([Constraint::Length(width), Constraint::Min(1)]).areas(area);
         draw_list(frame, list, files, pr, &notes);
-        draw_diff(frame, diff, files, file, pr, draft, &Notes::default());
+        let reader = Reader { draft, view };
+        draw_diff(frame, diff, files, file, pr, reader, &Notes::default());
     } else {
-        draw_diff(frame, area, files, file, pr, draft, &notes);
+        draw_diff(frame, area, files, file, pr, Reader { draft, view }, &notes);
     }
 }
 
@@ -215,15 +217,24 @@ fn keep_end(text: &str, room: usize) -> String {
     }
 }
 
+/// What's the reader's own: their draft, and how they view other people's
+/// Markdown.
+#[derive(Debug, Clone, Copy)]
+struct Reader<'a> {
+    draft: Option<&'a ReviewDraft>,
+    view: markdown::View,
+}
+
 fn draw_diff(
     frame: &mut Frame,
     area: Rect,
     files: &FilesTab,
     file: &ChangedFile,
     pr: &PullRequest,
-    draft: Option<&ReviewDraft>,
+    reader: Reader<'_>,
     notes: &Notes,
 ) {
+    let Reader { draft, view } = reader;
     let files_count = pr.files.len();
     let mut title = vec![Span::raw(" "), Span::raw(plain(&file.path)).bold()];
     if let Some(previous) = &file.previous_path {
@@ -243,7 +254,7 @@ fn draw_diff(
     files.height.set(height);
 
     let mut cache = files.layout.borrow_mut();
-    let key = (files.selected, inner.width, files.show_comments);
+    let key = (files.selected, inner.width, files.show_comments, view);
     if cache.as_ref().is_none_or(|layout| layout.key != key) {
         let threads: Vec<&ReviewThread> = pr.threads_in(&file.path).collect();
         let listed: HashSet<&str> = pr.files.iter().map(|f| f.path.as_str()).collect();
@@ -306,6 +317,9 @@ fn draw_diff(
             count(layout.threads, "thread", "threads")
         ));
     }
+    if view == markdown::View::Raw && files.show_comments && layout.threads > 0 {
+        position.push_str(" · raw Markdown (M)");
+    }
     let block = block
         .title(Line::from(title))
         .title(Line::from(format!("{position} ").dark_gray()).right_aligned());
@@ -353,11 +367,12 @@ struct Drafts<'a> {
 }
 
 /// The selected file's diff with its comments, laid out for one width.
-/// Kept between draws, built again when the file, the width or the comment
-/// toggle change, a draft is saved, or a refresh arrives.
+/// Kept between draws, built again when the file, the width, the comment
+/// toggle or the Markdown view change, a draft is saved, or a refresh
+/// arrives.
 #[derive(Debug)]
 pub struct DiffLayout {
-    key: (usize, u16, bool),
+    key: (usize, u16, bool, markdown::View),
     rows: Vec<DiffRow>,
     /// The row of each hunk header and line, in order: where the cursor can be.
     selectable: Vec<usize>,
@@ -368,13 +383,13 @@ pub struct DiffLayout {
 
 impl DiffLayout {
     fn new(
-        key: (usize, u16, bool),
+        key: (usize, u16, bool, markdown::View),
         file: &ChangedFile,
         threads: &[&ReviewThread],
         drafts: &Drafts<'_>,
         now: Timestamp,
     ) -> Self {
-        let (_, width, show_comments) = key;
+        let (_, width, show_comments, _) = key;
         let width = usize::from(width);
         let patch = match &file.diff {
             FileDiff::Parsed(patch) => Some(patch),
@@ -483,7 +498,8 @@ impl DiffLayout {
     }
 
     /// Each comment: a header of revu's (author, relation, age), cut at the
-    /// edge, then its text as Markdown with the gutter on every row.
+    /// edge, then its text, rendered or as written, with the gutter on every
+    /// row.
     fn comments(&mut self, threads: &[&ReviewThread], indent: &str, width: usize, now: Timestamp) {
         for thread in threads {
             for (i, comment) in thread.comments.iter().enumerate() {
@@ -495,7 +511,7 @@ impl DiffLayout {
                     Span::raw(format!(" · {} ago", format::age(comment.created_at, now)))
                         .dark_gray(),
                 ])));
-                for block in markdown::render(&comment.body) {
+                for block in markdown::blocks(&comment.body, self.key.3) {
                     self.rows.extend(
                         markdown::rows(indent, &block, width)
                             .into_iter()
@@ -1100,7 +1116,41 @@ mod tests {
         assert!(text(&app).contains("mona"));
     }
 
-    /// Each piece of Markdown a comment can hold, drawn on the diff.
+    #[test]
+    fn m_on_either_tab_shows_comments_as_written_for_every_pull_request() {
+        let mut pr = fixtures::with_comments(42);
+        pr.threads[0].comments[0].body = "**Bold** \\*\n  - [docs](u)".into();
+        let mut app = app_with(pr.clone());
+        assert!(rows(&app).join("\n").contains("│ Bold *"));
+        // Pressed on the Summary, it holds on the Files tab too.
+        screen_mut(&mut app).tab = PullRequestTab::Summary;
+        update(
+            &mut app,
+            Msg::Key(crossterm::event::KeyEvent::from(
+                crossterm::event::KeyCode::Char('M'),
+            )),
+        );
+        screen_mut(&mut app).tab = PullRequestTab::Files;
+        let shown = rows(&app).join("\n");
+        assert!(shown.contains("│ **Bold** \\*"), "{shown}");
+        assert!(shown.contains("│   - [docs](u)"), "{shown}");
+        assert!(text(&app).contains("raw Markdown (M)"), "{}", text(&app));
+        // And for the next pull request opened.
+        let (screen, _) = PullRequestScreen::open(&fixtures::summary(42));
+        app.screen = Screen::PullRequest(Box::new(screen));
+        update(
+            &mut app,
+            Msg::PullRequestLoaded {
+                id: fixtures::id(42),
+                result: Ok(Box::new(pr)),
+            },
+        );
+        screen_mut(&mut app).tab = PullRequestTab::Files;
+        assert!(rows(&app).join("\n").contains("│ **Bold** \\*"));
+    }
+
+    /// Each piece of Markdown a comment can hold, drawn on the diff, both
+    /// rendered and as written.
     #[test]
     fn rendered_markdown_cannot_inject_terminal_sequences() {
         use crate::tui::view::hostile;
@@ -1116,7 +1166,10 @@ mod tests {
                 "src/limits.rs",
                 Some((revu_kernel::DiffSide::Right, 13)),
             )]);
-            hostile::assert_safe(&buffer(&app_with(pr), 160, 40), markers);
+            let mut app = app_with(pr);
+            hostile::assert_safe(&buffer(&app, 160, 40), markers);
+            app.markdown = crate::tui::view::markdown::View::Raw;
+            hostile::assert_safe(&buffer(&app, 160, 40), markers);
         };
         shown(
             format!(

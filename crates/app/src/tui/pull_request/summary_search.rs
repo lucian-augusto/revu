@@ -472,6 +472,28 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_search_finds_what_the_raw_view_shows() {
+        let mut pr = fixtures::pull_request(42);
+        pr.details.body = "Uses **gRPC** now".into();
+        let mut app = loaded(pr);
+        key(&mut app, KeyCode::Char('/'));
+        type_text(&mut app, "**grpc");
+        key(&mut app, KeyCode::Enter);
+        let marked = |app: &App| -> String {
+            let buffer = draw(app);
+            let area = buffer.area;
+            (0..area.height)
+                .flat_map(|y| (0..area.width).map(move |x| (x, y)))
+                .filter(|&xy| buffer[xy].bg == Color::Yellow)
+                .map(|xy| buffer[xy].symbol().to_owned())
+                .collect()
+        };
+        assert_eq!(marked(&app), "", "rendered, the marks aren't drawn");
+        key(&mut app, KeyCode::Char('M'));
+        assert_eq!(marked(&app), "**gRPC");
+    }
+
+    #[test]
     fn a_new_width_finds_the_rows_again() {
         // A first line that wraps at 60 columns but not at 110: every row
         // after it moves down at 60.

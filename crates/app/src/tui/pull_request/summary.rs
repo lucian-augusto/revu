@@ -23,6 +23,7 @@ pub(super) fn draw_summary(
     mut block: Block<'static>,
     screen: &PullRequestScreen,
     pr: &PullRequest,
+    view: markdown::View,
 ) {
     // The search line, under the tab while a search is on.
     let (body, line) = match &screen.summary_search {
@@ -38,11 +39,18 @@ pub(super) fn draw_summary(
     if let Some(note) = more_on_github(pr) {
         block = block.title_bottom(Line::from(note).yellow());
     }
+    if view == markdown::View::Raw {
+        block = block.title(Line::from(" raw Markdown (M) ").dark_gray().right_aligned());
+    }
 
-    // Built once per load, wrapped again only when the width changes; each
-    // draw copies only the rows that fit.
+    // Built once per load and view, wrapped again only when the width
+    // changes; each draw copies only the rows that fit.
     let mut cache = screen.summary.borrow_mut();
-    let cache = cache.get_or_insert_with(|| SummaryCache::new(summary(pr, Timestamp::now())));
+    if cache.as_ref().is_some_and(|cache| cache.view != view) {
+        *cache = None;
+    }
+    let cache =
+        cache.get_or_insert_with(|| SummaryCache::new(summary(pr, Timestamp::now(), view), view));
     let rows = cache.rows(inner.width);
     let max = rows.len().saturating_sub(height);
     screen.max_scroll.set(max);
@@ -80,7 +88,8 @@ pub enum Piece {
     /// revu's own line. Cut at the edge, never wrapped, so the other
     /// people's words inside it (a login, a branch) can't start a row.
     Own(Line<'static>),
-    /// One line of other people's Markdown, rendered and cleaned. Every
+    /// One line of other people's Markdown, rendered or as written, and
+    /// cleaned. Every
     /// row it wraps to starts with the gutter, which their text can't
     /// produce or remove, so it can't pass for one of revu's own lines.
     Quoted {
@@ -93,6 +102,8 @@ pub enum Piece {
 #[derive(Debug)]
 pub struct SummaryCache {
     pieces: Vec<Piece>,
+    /// How other people's Markdown is shown in `pieces`.
+    view: markdown::View,
     width: u16,
     rows: Vec<Line<'static>>,
     /// The rows a search found, with what it looked for and the width:
@@ -101,9 +112,10 @@ pub struct SummaryCache {
 }
 
 impl SummaryCache {
-    fn new(pieces: Vec<Piece>) -> Self {
+    fn new(pieces: Vec<Piece>, view: markdown::View) -> Self {
         Self {
             pieces,
+            view,
             width: 0,
             rows: Vec::new(),
             found: None,
@@ -155,7 +167,7 @@ fn piece_rows(piece: &Piece, width: usize) -> Vec<Line<'static>> {
     }
 }
 
-fn summary(pr: &PullRequest, now: Timestamp) -> Vec<Piece> {
+fn summary(pr: &PullRequest, now: Timestamp, view: markdown::View) -> Vec<Piece> {
     let details = &pr.details;
     let mut lines = vec![
         status_line(pr),
@@ -205,7 +217,7 @@ fn summary(pr: &PullRequest, now: Timestamp) -> Vec<Piece> {
         lines.push(Line::from("   No description.").dark_gray());
     }
     let mut pieces: Vec<Piece> = lines.into_iter().map(Piece::Own).collect();
-    pieces.extend(quoted(&details.body, "   "));
+    pieces.extend(quoted(&details.body, "   ", view));
 
     let timeline = pr.timeline();
     pieces.push(Piece::Own(Line::default()));
@@ -222,7 +234,7 @@ fn summary(pr: &PullRequest, now: Timestamp) -> Vec<Piece> {
             Remark::Comment(c) => &c.body,
             Remark::Review(r) => &r.body,
         };
-        pieces.extend(quoted(body, "     "));
+        pieces.extend(quoted(body, "     ", view));
     }
     pieces
 }
@@ -320,9 +332,10 @@ fn heading(text: &str) -> Line<'static> {
     Line::from(format!(" {text}")).fg(ACCENT).bold()
 }
 
-/// Other people's text, rendered as Markdown: one piece per line of it.
-fn quoted(text: &str, indent: &'static str) -> impl Iterator<Item = Piece> {
-    markdown::render(text)
+/// Other people's text, rendered as Markdown or as written: one piece per
+/// line of it.
+fn quoted(text: &str, indent: &'static str, view: markdown::View) -> impl Iterator<Item = Piece> {
+    markdown::blocks(text, view)
         .into_iter()
         .map(move |block| Piece::Quoted { indent, block })
 }
@@ -652,6 +665,25 @@ mod tests {
     /// Hostile text in every part of Markdown the Summary renders, over
     /// two descriptions so each fits on the screen.
     #[test]
+    fn m_shows_markdown_as_written_and_back() {
+        let mut pr = fixtures::pull_request(42);
+        pr.details.body = "Uses **gRPC** now".into();
+        let mut app = app_with(Some(pr));
+        assert_shows(&app, &["│ Uses gRPC now"]);
+        let m = || {
+            Msg::Key(crossterm::event::KeyEvent::from(
+                crossterm::event::KeyCode::Char('M'),
+            ))
+        };
+        update(&mut app, m());
+        assert_eq!(app.markdown, markdown::View::Raw);
+        assert_shows(&app, &["│ Uses **gRPC** now", "raw Markdown (M)"]);
+        update(&mut app, m());
+        assert_shows(&app, &["│ Uses gRPC now"]);
+        assert!(!screen(&app).contains("raw Markdown"), "{}", screen(&app));
+    }
+
+    #[test]
     fn rendered_markdown_cannot_inject_terminal_sequences() {
         let h = hostile::text;
         let shown = |body: String, markers: &[&str]| {
@@ -659,7 +691,10 @@ mod tests {
             pr.details.body = body;
             pr.conversation.clear();
             pr.reviews.clear();
-            hostile::assert_safe(&buffer(&app_with(Some(pr))), markers);
+            let mut app = app_with(Some(pr));
+            hostile::assert_safe(&buffer(&app), markers);
+            app.markdown = markdown::View::Raw;
+            hostile::assert_safe(&buffer(&app), markers);
         };
         shown(
             format!(
