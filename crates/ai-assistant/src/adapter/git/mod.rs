@@ -8,9 +8,12 @@
 //!   `GIT_*` variable can point it elsewhere or add config;
 //! - `-c` options turn off what could run a program: fsmonitor, hooks,
 //!   signature checks;
-//! - it stays offline (#19): `protocol.allow=never` refuses every
-//!   transport and `GIT_NO_LAZY_FETCH` keeps a partial clone from
+//! - it stays offline (#19): `protocol.allow=never` and an empty
+//!   `GIT_ALLOW_PROTOCOL` refuse every transport, whatever the reviewer's
+//!   config allows, and `GIT_NO_LAZY_FETCH` keeps a partial clone from
 //!   fetching what it lacks, so a missing object is an error instead;
+//! - replacement refs (`refs/replace/`) are ignored, so a commit reads as
+//!   what it holds, not what a ref says it holds;
 //! - it reads commits (`ls-tree`, `cat-file`, `log`), never the working
 //!   tree, so nothing uncommitted is read, and no filter or diff driver
 //!   from `.gitattributes` runs.
@@ -23,7 +26,7 @@ use std::process::{Child, Command, Output, Stdio};
 
 use revu_kernel::CommitSha;
 
-use crate::domain::{CheckoutError, CommitInfo, EntryKind, ObjectId, Tree, TreeEntry};
+use crate::domain::{CheckoutError, CommitInfo, EntryKind, Log, ObjectId, Tree, TreeEntry};
 use crate::port::outbound::Checkout;
 
 #[cfg(test)]
@@ -63,10 +66,14 @@ const PASSED: &[&str] = &[
     "TMP",
 ];
 
-/// What revu sets: no lazy fetch, no prompt, no optional lock files, and
-/// messages in English, as revu's are.
+/// What revu sets: no transport (an empty list of allowed ones, which
+/// outranks every `protocol.*` setting, the reviewer's own included), no
+/// lazy fetch, no replacement objects, no prompt, no optional lock files,
+/// and messages in English, as revu's are.
 const SET: &[(&str, &str)] = &[
+    ("GIT_ALLOW_PROTOCOL", ""),
     ("GIT_NO_LAZY_FETCH", "1"),
+    ("GIT_NO_REPLACE_OBJECTS", "1"),
     ("GIT_TERMINAL_PROMPT", "0"),
     ("GIT_OPTIONAL_LOCKS", "0"),
     ("LC_ALL", "C"),
@@ -141,11 +148,11 @@ impl Checkout for GitCheckout {
     fn has_commit(&self, commit: &CommitSha) -> Result<bool, CheckoutError> {
         let repo = self.output(&["rev-parse", "--git-dir"])?;
         if !repo.status.success() {
-            let said = message(&repo.stderr);
-            return Err(if said.contains("not a git repository") {
+            let what = said(&repo.stderr);
+            return Err(if what.contains("not a git repository") {
                 CheckoutError::NotARepository(self.dir.display().to_string())
             } else {
-                CheckoutError::Git(said)
+                CheckoutError::Git(what)
             });
         }
         let object = format!("{commit}^{{commit}}");
@@ -203,15 +210,14 @@ impl Checkout for GitCheckout {
         entries: &[TreeEntry],
         each: &mut dyn FnMut(&TreeEntry, Vec<u8>) -> ControlFlow<()>,
     ) -> Result<(), CheckoutError> {
-        if let Some(entry) = entries
+        // The path is the author's text: it stays out of the message.
+        if entries
             .iter()
-            .find(|e| !matches!(e.kind, EntryKind::File | EntryKind::Executable))
+            .any(|e| !matches!(e.kind, EntryKind::File | EntryKind::Executable))
         {
-            return Err(CheckoutError::Git(format!(
-                "only files have contents to read, and {} is a {:?}.",
-                String::from_utf8_lossy(&entry.path),
-                entry.kind
-            )));
+            return Err(CheckoutError::Git(
+                "only files have contents to read, and a link or a submodule was asked for.".into(),
+            ));
         }
         if entries.is_empty() {
             return Ok(());
@@ -242,22 +248,26 @@ impl Checkout for GitCheckout {
         let output = child.wait_with_output();
         match (result, output) {
             (Ok(_), _) => Ok(()),
-            // git stopped answering: what it said may tell why.
-            (Err(CheckoutError::Git(_)), Ok(output)) if !output.status.success() => {
+            // git stopped answering: what it said, if anything, tells why.
+            (Err(CheckoutError::Git(_) | CheckoutError::Run(_)), Ok(output))
+                if !output.status.success() && !message(&output.stderr).is_empty() =>
+            {
                 Err(failed(&output.stderr, commit))
             }
             (Err(e), _) => Err(e),
         }
     }
 
-    fn log(
-        &self,
-        base: &CommitSha,
-        head: &CommitSha,
-        max: usize,
-    ) -> Result<Vec<CommitInfo>, CheckoutError> {
+    fn log(&self, base: &CommitSha, head: &CommitSha, max: usize) -> Result<Log, CheckoutError> {
         self.check(base)?;
         self.check(head)?;
+        // A shallow clone's history stops where it was cut, and git never
+        // fills it on its own: the log may then stop short.
+        let shallow = self.output(&["rev-parse", "--is-shallow-repository"])?;
+        if !shallow.status.success() {
+            return Err(CheckoutError::Git(said(&shallow.stderr)));
+        }
+        let incomplete = shallow.stdout.trim_ascii() == b"true";
         let range = format!("{base}..{head}");
         let count = format!("--max-count={max}");
         let output = self.output(&[
@@ -272,10 +282,14 @@ impl Checkout for GitCheckout {
             "--",
         ])?;
         if !output.status.success() {
-            return Err(CheckoutError::Git(message(&output.stderr)));
+            return Err(CheckoutError::Git(said(&output.stderr)));
         }
-        commits(&output.stdout)
-            .ok_or_else(|| CheckoutError::Git("its log couldn't be read.".into()))
+        let commits = commits(&output.stdout)
+            .ok_or_else(|| CheckoutError::Git("its log couldn't be read.".into()))?;
+        Ok(Log {
+            commits,
+            incomplete,
+        })
     }
 }
 
@@ -394,7 +408,10 @@ fn read_batch(
                 }
             }
             [] | [""] => return Err(unexpected("nothing")),
-            _ => return Err(unexpected(&format!("\"{}\"", cut(header)))),
+            _ => {
+                let header = revu_kernel::text::plain(header);
+                return Err(unexpected(&format!("\"{}\"", cut(&header))));
+            }
         }
     }
     Ok(true)
@@ -435,18 +452,26 @@ fn finish(child: Child, commit: &CommitSha) -> Result<(), CheckoutError> {
     }
 }
 
-/// Why git failed, from what it printed.
+/// Why git failed, from what it printed. The commit was checked first, so
+/// what's missing is what it holds.
 fn failed(stderr: &[u8], commit: &CommitSha) -> CheckoutError {
-    let said = message(stderr);
-    // What git says when an object it needs isn't in the clone; a git
-    // older than `GIT_NO_LAZY_FETCH` tries to fetch it, and is refused.
-    if ["missing", "unable to read", "bad tree", "promisor remote"]
-        .iter()
-        .any(|sign| said.contains(sign))
+    let what = said(stderr);
+    // What git says when an object it needs isn't in the clone: a tree in
+    // a treeless clone, a file in a blobless one; a git older than
+    // `GIT_NO_LAZY_FETCH` tries to fetch it, and is refused.
+    if [
+        "missing",
+        "unable to read",
+        "bad tree",
+        "not a tree object",
+        "promisor remote",
+    ]
+    .iter()
+    .any(|sign| what.contains(sign))
     {
         CheckoutError::MissingObjects(commit.clone())
     } else {
-        CheckoutError::Git(said)
+        CheckoutError::Git(what)
     }
 }
 
@@ -457,14 +482,20 @@ fn stop(mut child: Child, why: &str) -> CheckoutError {
     CheckoutError::Git(why.into())
 }
 
-/// What git printed, on one line and cut short.
+/// What git printed, for a message: on one line, cut short, and cleaned,
+/// as it can quote a path or a ref the PR author named. Empty if nothing.
 fn message(stderr: &[u8]) -> String {
-    let text = String::from_utf8_lossy(stderr);
-    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if joined.is_empty() {
+    let text = revu_kernel::text::plain(&String::from_utf8_lossy(stderr).replace('\n', " "));
+    cut(&text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// The same, saying so when git printed nothing.
+fn said(stderr: &[u8]) -> String {
+    let text = message(stderr);
+    if text.is_empty() {
         "it said nothing.".into()
     } else {
-        cut(&joined)
+        text
     }
 }
 

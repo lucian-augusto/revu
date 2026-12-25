@@ -93,6 +93,19 @@ impl Repo {
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
+    /// A clone of this repository beside it, made with `options`.
+    fn clone_with(&self, options: &[&str], name: &str) -> std::path::PathBuf {
+        // `file:///C:/…` on Windows, `file:///tmp/…` elsewhere.
+        let path = self.dir().display().to_string().replace('\\', "/");
+        let slash = if path.starts_with('/') { "" } else { "/" };
+        let url = format!("file://{slash}{path}");
+        let mut args = vec!["clone", "-q", "--no-checkout"];
+        args.extend(options);
+        args.extend([url.as_str(), name]);
+        self.git_in(self.root.path(), &args, b"");
+        self.root.path().join(name)
+    }
+
     fn blob(&self, contents: &[u8]) -> String {
         self.git_in(&self.dir(), &["hash-object", "-w", "--stdin"], contents)
     }
@@ -290,7 +303,10 @@ fn a_link_or_a_submodule_has_no_contents_to_read() {
     let link = repo.blob(b"/etc/passwd");
     let other = repo.commit(&[], None, "other");
     let head = repo.commit(
-        &[("120000", &link, b"link"), ("160000", &other, b"sub")],
+        &[
+            ("120000", &link, b"link\x1b[31m\xe2\x80\xae"),
+            ("160000", &other, b"sub"),
+        ],
         None,
         "links",
     );
@@ -301,11 +317,79 @@ fn a_link_or_a_submodule_has_no_contents_to_read() {
         let read = checkout.read(&commit, std::slice::from_ref(entry), &mut |_, _| {
             panic!("read {:?}", entry.kind)
         });
-        assert!(
-            matches!(&read, Err(CheckoutError::Git(why)) if why.contains("only files")),
-            "{read:?}"
-        );
+        let Err(CheckoutError::Git(why)) = &read else {
+            panic!("{read:?}")
+        };
+        assert!(why.contains("only files"), "{why}");
+        // The author's name for it stays out.
+        assert!(!why.contains('\x1b') && !why.contains("[31m"), "{why}");
     }
+}
+
+#[test]
+fn what_git_says_is_cleaned_before_it_becomes_a_message() {
+    let said =
+        message("fatal: bad\n  ref \x1b]52;c;ZXZpbA==\x07\u{202e}name\x1b[2J\r\n".as_bytes());
+    assert_eq!(said, "fatal: bad ref ]52;c;ZXZpbA==name[2J");
+    assert_eq!(message(b""), "");
+    assert_eq!(super::said(b" \n"), "it said nothing.");
+}
+
+#[test]
+fn a_replacement_ref_doesnt_change_what_a_commit_holds() {
+    let repo = Repo::new();
+    let real = repo.blob(b"what the commit holds\n");
+    let fake = repo.blob(b"what a ref says it holds\n");
+    let head = repo.commit(&[("100644", &real, b"file")], None, "one");
+    repo.git(&["replace", &real, &fake]);
+    let checkout = repo.checkout();
+    let commit = sha(&head);
+    let tree = checkout.tree(&commit, 10).unwrap();
+    let read = read_all(&checkout, &commit, &tree.entries);
+    assert_eq!(read[0].1, b"what the commit holds\n");
+}
+
+#[test]
+fn a_treeless_clone_lacks_files_and_says_so() {
+    let source = Repo::new();
+    let blob = source.blob(b"x\n");
+    let head = source.commit(&[("100644", &blob, b"dir/file")], None, "one");
+    source.git(&["update-ref", "refs/heads/main", &head]);
+    source.git(&["config", "uploadpack.allowFilter", "true"]);
+    let clone = source.clone_with(&["--filter=tree:0"], "treeless");
+    let checkout = GitCheckout::with(&clone, test_env(&source.home()));
+    let commit = sha(&head);
+    assert_eq!(checkout.has_commit(&commit), Ok(true));
+    assert_eq!(
+        checkout.tree(&commit, 10),
+        Err(CheckoutError::MissingObjects(commit))
+    );
+}
+
+#[test]
+fn a_shallow_clones_log_says_it_may_stop_short() {
+    let source = Repo::new();
+    let mut commits = vec![source.commit(&[], None, "0")];
+    for n in 1..5 {
+        let next = source.commit(&[], Some(&commits[n - 1]), &n.to_string());
+        commits.push(next);
+    }
+    source.git(&["update-ref", "refs/heads/main", &commits[4]]);
+    source.git(&["update-ref", "refs/heads/base", &commits[0]]);
+    let clone = source.clone_with(&["--depth=1", "--no-single-branch"], "shallow");
+    let checkout = GitCheckout::with(&clone, test_env(&source.home()));
+    let (base, head) = (sha(&commits[0]), sha(&commits[4]));
+    let log = checkout.log(&base, &head, 10).unwrap();
+    assert!(log.incomplete);
+    assert_eq!(log.commits.len(), 1, "the clone was cut at the head");
+
+    // The full history: complete.
+    let full = source.clone_with(&[], "full");
+    let log = GitCheckout::with(&full, test_env(&source.home()))
+        .log(&base, &head, 10)
+        .unwrap();
+    assert!(!log.incomplete);
+    assert_eq!(log.commits.len(), 4);
 }
 
 #[test]
@@ -363,6 +447,8 @@ fn the_log_lists_the_pull_requests_commits_newest_first() {
     let second = repo.commit(&[], Some(&first), "second");
     let checkout = repo.checkout();
     let log = checkout.log(&sha(&base), &sha(&second), 10).unwrap();
+    assert!(!log.incomplete);
+    let log = log.commits;
     let got: Vec<(&str, &str, &str)> = log
         .iter()
         .map(|c| (c.sha.as_str(), c.author.as_str(), c.message.as_str()))
@@ -375,12 +461,12 @@ fn the_log_lists_the_pull_requests_commits_newest_first() {
         ]
     );
     assert!(log[0].date.contains('T'), "{}", log[0].date);
-    let log = checkout.log(&sha(&base), &sha(&second), 1).unwrap();
+    let log = checkout.log(&sha(&base), &sha(&second), 1).unwrap().commits;
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].sha.as_str(), second);
     assert_eq!(
         checkout.log(&sha(&second), &sha(&second), 10),
-        Ok(Vec::new())
+        Ok(Log::default())
     );
 }
 
@@ -391,25 +477,7 @@ fn a_partial_clone_isnt_filled_from_the_network() {
     let head = source.commit(&[("100644", &blob, b"file")], None, "one");
     source.git(&["update-ref", "refs/heads/main", &head]);
     source.git(&["config", "uploadpack.allowFilter", "true"]);
-    // `file:///C:/…` on Windows, `file:///tmp/…` elsewhere.
-    let path = source.dir().display().to_string().replace('\\', "/");
-    let url = format!(
-        "file://{}{path}",
-        if path.starts_with('/') { "" } else { "/" }
-    );
-    let clone = source.root.path().join("clone");
-    source.git_in(
-        source.root.path(),
-        &[
-            "clone",
-            "-q",
-            "--no-checkout",
-            "--filter=blob:none",
-            &url,
-            "clone",
-        ],
-        b"",
-    );
+    let clone = source.clone_with(&["--filter=blob:none"], "clone");
     let checkout = GitCheckout::with(&clone, test_env(&source.home()));
     let commit = sha(&head);
     assert_eq!(checkout.has_commit(&commit), Ok(true));
@@ -431,7 +499,13 @@ fn a_partial_clone_isnt_filled_from_the_network() {
     assert_eq!(read, Err(CheckoutError::MissingObjects(commit.clone())));
 
     // A git older than `GIT_NO_LAZY_FETCH` tries to fetch, and the
-    // transport is refused: the same answer.
+    // transport is refused: the same answer, even when the reviewer's own
+    // config allows it.
+    std::fs::write(
+        source.home().join(".gitconfig"),
+        "[protocol \"file\"]\n\tallow = always\n[protocol]\n\tallow = always\n",
+    )
+    .unwrap();
     let mut old = checkout.clone();
     old.env.retain(|(k, _)| k != "GIT_NO_LAZY_FETCH");
     assert_eq!(

@@ -2,7 +2,7 @@ use std::ops::ControlFlow;
 
 use revu_kernel::CommitSha;
 
-use crate::domain::{CheckoutError, CommitInfo, Tree, TreeEntry};
+use crate::domain::{CheckoutError, Log, Tree, TreeEntry};
 
 /// The reviewer's local clone of a pull request's repository, read
 /// offline: nothing missing is fetched (#19). It reads commits, never the
@@ -28,10 +28,5 @@ pub trait Checkout: Send + Sync {
 
     /// The commits `head` has and `base` doesn't, newest first, at most
     /// `max` of them.
-    fn log(
-        &self,
-        base: &CommitSha,
-        head: &CommitSha,
-        max: usize,
-    ) -> Result<Vec<CommitInfo>, CheckoutError>;
+    fn log(&self, base: &CommitSha, head: &CommitSha, max: usize) -> Result<Log, CheckoutError>;
 }

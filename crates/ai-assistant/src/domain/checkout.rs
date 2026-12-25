@@ -66,6 +66,16 @@ pub struct CommitInfo {
     pub message: String,
 }
 
+/// A pull request's commits, from [`CommitInfo`]s `git log` gave.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Log {
+    /// Newest first.
+    pub commits: Vec<CommitInfo>,
+    /// The clone is shallow: its history stops where it was cut, so the
+    /// log may stop short of the pull request's first commit.
+    pub incomplete: bool,
+}
+
 /// Why the checkout couldn't be read. revu never fetches: what the clone
 /// lacks, the reviewer fetches.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -75,10 +85,10 @@ pub enum CheckoutError {
     /// The clone doesn't have the commit.
     #[error("The checkout doesn't have commit {}.", .0.short())]
     MissingCommit(CommitSha),
-    /// The commit is there, but some of its files aren't: a partial or
-    /// shallow clone, which git would fill from the network.
+    /// The commit is there, but some of its folders or files aren't: a
+    /// partial clone, which git would fill from the network.
     #[error(
-        "The checkout lacks some of commit {}'s files (a partial or shallow clone), and revu doesn't fetch them.",
+        "The checkout lacks some of commit {}'s files (a partial clone), and revu doesn't fetch them.",
         .0.short()
     )]
     MissingObjects(CommitSha),
