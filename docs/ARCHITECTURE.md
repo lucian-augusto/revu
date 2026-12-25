@@ -332,10 +332,16 @@ no second, weaker setup.
     and config folders (for the reviewer's own git config) and the temporary folder.
   - `-c log.showSignature=false`, so no signature is checked with a program, and `-c safe.bareRepository=explicit`,
     so git never takes a folder the PR wrote for a repository of its own.
-  - **Offline** (#19): in a partial or shallow clone, git fetches missing objects on its own. `-c protocol.allow=never`
-    refuses every transport, and `GIT_NO_LAZY_FETCH=1` keeps it from trying (a git older than 2.44 ignores it, and
-    the first one refuses). A missing object is then an error revu reports; it never fetches. Tests read a
-    `--filter=blob:none` clone, with and without `GIT_NO_LAZY_FETCH`, and check nothing was fetched.
+  - `GIT_NO_REPLACE_OBJECTS=1`, so a replacement ref (`refs/replace/`, which a mirror clone brings) can't change
+    what a commit appears to hold.
+  - **Offline** (#19): in a partial clone, git fetches missing objects on its own. `-c protocol.allow=never` and
+    an empty `GIT_ALLOW_PROTOCOL` refuse every transport (the variable outranks every `protocol.*` setting, the
+    reviewer's own config included), and `GIT_NO_LAZY_FETCH=1` keeps git from trying (a git older than 2.44
+    ignores it, and the others refuse). A missing object, a file in a blobless clone or a folder in a treeless one,
+    is then an error revu reports; it never fetches. Tests read `--filter=blob:none` and `--filter=tree:0` clones,
+    with and without `GIT_NO_LAZY_FETCH` and with a config that allows the transport, and check nothing was fetched.
+  - A shallow clone's history stops where it was cut, and git doesn't fill it: the log of the PR's commits is then
+    marked as possibly incomplete.
 - So nothing that builds or runs project code (`cargo`, `npm`, `make`, test runners, build scripts) can run either.
 - **`gh` is not available to the agent.** It would give it the user's GitHub identity and a way to post.
   revu fetches PR data itself and passes it in the prompt, or writes it to the scratch dir.
