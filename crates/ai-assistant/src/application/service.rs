@@ -61,6 +61,9 @@ impl AssistReview for AssistantService {
     ) -> Result<mpsc::Receiver<AgentEvent>, AssistError> {
         let prompt = match (ask, &resume) {
             (Ask::Question(question), Some(_)) => PromptPolicy::follow_up(question),
+            (Ask::AboutLine(line), Some(_)) => {
+                PromptPolicy::follow_up_about_line(line, &(self.nonces)()?)?
+            }
             (Ask::Continue, Some(_)) => PromptPolicy::continue_turn(),
             (Ask::Continue, None) => return Err(AssistError::NothingToContinue),
             // A full review always brings the pull request again, as it
@@ -149,6 +152,41 @@ mod tests {
         assert!(!framed(&turns[1]) && turns[1].resume == Some(session.clone()));
         assert!(framed(&turns[2]) && turns[2].resume.is_none());
         assert!(framed(&turns[3]) && turns[3].resume == Some(session));
+    }
+
+    #[test]
+    fn a_line_follow_up_brings_only_the_line_framed_with_new_tags() {
+        let agent = Arc::new(FakeAgent::default());
+        let assistant = service(agent.clone());
+        let line = crate::domain::LineAsk::new(
+            revu_kernel::LineAnchor {
+                path: "src/a.rs".into(),
+                line: 3,
+                side: revu_kernel::DiffSide::Right,
+            },
+            CommitSha::new("b".repeat(40)).unwrap(),
+            &[" a"],
+            "+b",
+            &[" c"],
+            None,
+        );
+        let session = SessionId::parse("s1").unwrap();
+        let ask = Ask::AboutLine(line.clone());
+        assistant
+            .ask(&context(), &ask, Some(session.clone()))
+            .unwrap();
+        // Without a session, the whole pull request comes with it.
+        assistant.ask(&context(), &ask, None).unwrap();
+
+        let turns = agent.turns.lock().unwrap();
+        assert_eq!(
+            turns[0].prompt,
+            PromptPolicy::follow_up_about_line(&line, &Nonce::parse(CODE).unwrap()).unwrap()
+        );
+        assert_eq!(turns[0].resume, Some(session));
+        assert!(turns[1].prompt.user.contains("Pull request: acme/api#7"));
+        assert!(turns[1].prompt.user.contains(">> +b"));
+        assert_eq!(turns[1].resume, None);
     }
 
     #[test]

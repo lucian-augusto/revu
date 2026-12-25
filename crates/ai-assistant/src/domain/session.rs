@@ -174,6 +174,10 @@ impl AgentSession {
         self.transcript.push(Entry::You(match ask {
             Ask::FullReview => "Review this pull request.".to_owned(),
             Ask::Question(question) => question.as_str().to_owned(),
+            Ask::AboutLine(line) => match line.question() {
+                Some(question) => format!("About {}: {}", line.anchor(), question.as_str()),
+                None => format!("About {}: explain it.", line.anchor()),
+            },
             Ask::Continue => "Continue where you stopped.".to_owned(),
         }));
         self.status = Status::Working;
@@ -364,6 +368,36 @@ mod tests {
                 turns: None,
                 cost: None
             })
+        );
+    }
+
+    #[test]
+    fn a_line_ask_names_its_line_in_the_transcript() {
+        let line = |question: Option<&str>| {
+            Ask::AboutLine(crate::domain::LineAsk::new(
+                revu_kernel::LineAnchor {
+                    path: "src/a.rs".into(),
+                    line: 12,
+                    side: revu_kernel::DiffSide::Left,
+                },
+                revu_kernel::CommitSha::new("a".repeat(40)).unwrap(),
+                &[] as &[&str],
+                "-x",
+                &[] as &[&str],
+                question.map(|q| Question::parse(q).unwrap()),
+            ))
+        };
+        let mut session = AgentSession::new();
+        session.begin(&line(Some("Why?"))).unwrap();
+        session.cancel();
+        session.begin(&line(None)).unwrap();
+        assert_eq!(
+            session.transcript(),
+            [
+                Entry::You("About src/a.rs:12 (old): Why?".into()),
+                Entry::Cancelled,
+                Entry::You("About src/a.rs:12 (old): explain it.".into()),
+            ]
         );
     }
 
