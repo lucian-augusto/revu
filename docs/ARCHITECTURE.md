@@ -325,7 +325,8 @@ no second, weaker setup.
   Branch names, `.gitattributes` and the checkout's contents come from the PR author, so every call is pinned down:
   - Revisions are only validated `CommitSha` values, passed after `--end-of-options`; never branch names
     (a branch can be called `--output=…`).
-  - `--no-ext-diff --no-textconv`, so `.gitattributes` can't pick a diff driver that runs a program.
+  - On a command that diffs (none yet), `--no-ext-diff --no-textconv`, so `.gitattributes` can't pick a diff
+    driver that runs a program.
   - `-c core.fsmonitor=false -c core.hooksPath=/dev/null`, so no configured helper or hook runs.
   - git starts with every `GIT_*` variable removed (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_CONFIG_*`, …),
     so the environment can't point it elsewhere or add config: from an empty environment plus `PATH`, the home
@@ -336,12 +337,14 @@ no second, weaker setup.
     what a commit appears to hold.
   - **Offline** (#19): in a partial clone, git fetches missing objects on its own. `-c protocol.allow=never` and
     an empty `GIT_ALLOW_PROTOCOL` refuse every transport (the variable outranks every `protocol.*` setting, the
-    reviewer's own config included), and `GIT_NO_LAZY_FETCH=1` keeps git from trying (a git older than 2.44
-    ignores it, and the others refuse). A missing object, a file in a blobless clone or a folder in a treeless one,
+    reviewer's own config included), and `GIT_NO_LAZY_FETCH=1` keeps git from trying; each holds without
+    the others. A missing object, a file in a blobless clone or a folder in a treeless one,
     is then an error revu reports; it never fetches. Tests read `--filter=blob:none` and `--filter=tree:0` clones,
     with and without `GIT_NO_LAZY_FETCH` and with a config that allows the transport, and check nothing was fetched.
   - A shallow clone's history stops where it was cut, and git doesn't fill it: the log of the PR's commits is then
     marked as possibly incomplete.
+  - Listing a commit's tree counts its folders against the limit, so a tree of nested folders and no file
+    (a few kilobytes that unfold into billions of paths) stops at the limit at once.
 - So nothing that builds or runs project code (`cargo`, `npm`, `make`, test runners, build scripts) can run either.
 - **`gh` is not available to the agent.** It would give it the user's GitHub identity and a way to post.
   revu fetches PR data itself and passes it in the prompt, or writes it to the scratch dir.
