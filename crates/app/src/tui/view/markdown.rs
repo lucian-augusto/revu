@@ -52,6 +52,53 @@ impl Block {
     }
 }
 
+/// How other people's Markdown is shown: rendered, or as written (`M`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    Rendered,
+    Raw,
+}
+
+impl View {
+    /// The other view.
+    pub fn other(self) -> Self {
+        match self {
+            Self::Rendered => Self::Raw,
+            Self::Raw => Self::Rendered,
+        }
+    }
+}
+
+/// `text` as `view` shows it, one [`Block`] per line to draw. As written,
+/// each line is one block, cleaned, its tabs four spaces.
+pub fn blocks(text: &str, view: View) -> Vec<Block> {
+    match view {
+        View::Rendered => render(text),
+        View::Raw => source_lines(text)
+            .map(|line| Block {
+                levels: Vec::new(),
+                spans: vec![Span::raw(plain(&line.replace('\t', "    ")))],
+            })
+            .collect(),
+    }
+}
+
+/// The lines of `text`, ended by `\n`, `\r\n` or a lone `\r`, as
+/// CommonMark ends them; a last line break ends the last line.
+fn source_lines(text: &str) -> impl Iterator<Item = &str> {
+    // `""` has no lines; `"\n"` has one, empty.
+    let body = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix(['\n', '\r']))
+        .unwrap_or(text);
+    (!text.is_empty())
+        .then_some(body)
+        .into_iter()
+        .flat_map(|body| body.split('\n'))
+        .flat_map(|line| line.strip_suffix('\r').unwrap_or(line).split('\r'))
+}
+
 /// `text` as Markdown, one [`Block`] per line to draw.
 pub fn render(text: &str) -> Vec<Block> {
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
@@ -594,6 +641,33 @@ mod tests {
                 format!("{marks}{}", b.text())
             })
             .collect()
+    }
+
+    #[test]
+    fn the_raw_view_shows_each_line_as_written() {
+        let raw =
+            |text| -> Vec<String> { blocks(text, View::Raw).iter().map(Block::text).collect() };
+        assert_eq!(
+            raw("# **a** \\*\n\n  - [x](u)\n<!-- c -->\n\tb\u{202E}"),
+            ["# **a** \\*", "", "  - [x](u)", "<!-- c -->", "    b"]
+        );
+        let shown = blocks("> a\n- b", View::Raw);
+        assert!(
+            shown.iter().all(|b| b.levels.is_empty()),
+            "no marks: {shown:?}"
+        );
+        assert!(blocks("", View::Raw).is_empty());
+    }
+
+    #[test]
+    fn the_raw_view_breaks_lines_where_the_rendered_one_does() {
+        let raw =
+            |text| -> Vec<String> { blocks(text, View::Raw).iter().map(Block::text).collect() };
+        // A lone `\r` ends a line in CommonMark: dropped, it would join two.
+        assert_eq!(raw("a\rb\r\nc\n\rd"), ["a", "b", "c", "", "d"]);
+        assert_eq!(raw("a\r"), ["a"]);
+        assert_eq!(raw("a\r\n"), ["a"]);
+        assert_eq!(raw("\n"), [""]);
     }
 
     fn style_of(markdown: &str, word: &str) -> Style {

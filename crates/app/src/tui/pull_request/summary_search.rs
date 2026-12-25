@@ -91,6 +91,27 @@ impl PullRequestScreen {
             .map_or(0, |cache| cache.width())
     }
 
+    /// After the rows changed (the Markdown view): a kept search's match
+    /// again, the first at or after `row`, around the end.
+    pub(super) fn find_again_from(&mut self, row: usize) {
+        if self
+            .summary_search
+            .as_ref()
+            .is_none_or(|s| s.current.is_none())
+        {
+            return;
+        }
+        let found = self.summary_rows_found();
+        match found.iter().find(|&&at| at >= row).or(found.first()) {
+            Some(&at) => self.show_row(at),
+            None => {
+                if let Some(search) = &mut self.summary_search {
+                    search.current = None;
+                }
+            }
+        }
+    }
+
     /// Show `row`, a little below the top.
     fn show_row(&mut self, row: usize) {
         let width = self.summary_width();
@@ -469,6 +490,66 @@ mod tests {
         assert!(screen.last().unwrap().contains("Enter keep  Esc cancel"));
         key(&mut app, KeyCode::Enter);
         assert!(rows(&draw(&app)).last().unwrap().contains("/ search"));
+    }
+
+    #[test]
+    fn a_kept_search_finds_what_the_raw_view_shows() {
+        let mut pr = fixtures::pull_request(42);
+        pr.details.body = "Uses **gRPC** now".into();
+        let mut app = loaded(pr);
+        key(&mut app, KeyCode::Char('/'));
+        type_text(&mut app, "**grpc");
+        key(&mut app, KeyCode::Enter);
+        let marked = |app: &App| -> String {
+            let buffer = draw(app);
+            let area = buffer.area;
+            (0..area.height)
+                .flat_map(|y| (0..area.width).map(move |x| (x, y)))
+                .filter(|&xy| buffer[xy].bg == Color::Yellow)
+                .map(|xy| buffer[xy].symbol().to_owned())
+                .collect()
+        };
+        assert_eq!(marked(&app), "", "rendered, the marks aren't drawn");
+        key(&mut app, KeyCode::Char('M'));
+        assert_eq!(marked(&app), "**gRPC");
+    }
+
+    /// Deep in a long conversation, with a kept search and without.
+    #[test]
+    fn m_keeps_the_place_and_the_kept_match() {
+        let mut pr = fixtures::pull_request(42);
+        let comment = pr.conversation[0].clone();
+        pr.conversation = (1..=30)
+            .map(|n| revu_pull_requests::domain::Comment {
+                author: format!("u{n}"),
+                body: format!("Heading {n}\n===\n\n```\ncode {n}\n```\nc{n}end"),
+                ..comment.clone()
+            })
+            .collect();
+        let mut app = loaded(pr);
+        let shown = |app: &App| rows(&draw(app)).join("\n");
+        key(&mut app, KeyCode::Char('/'));
+        type_text(&mut app, "c20end");
+        key(&mut app, KeyCode::Enter);
+        assert!(shown(&app).contains(" 1 of 1 "), "{}", shown(&app));
+        for _ in 0..2 {
+            key(&mut app, KeyCode::Char('M'));
+            let screen = shown(&app);
+            assert!(
+                screen.contains("c20end") && screen.contains(" 1 of 1 "),
+                "{screen}"
+            );
+        }
+        // Without the search, the same place.
+        key(&mut app, KeyCode::Esc);
+        for _ in 0..2 {
+            key(&mut app, KeyCode::Char('M'));
+            let screen = shown(&app);
+            assert!(
+                screen.contains("u20 ") && screen.contains("c20end"),
+                "{screen}"
+            );
+        }
     }
 
     #[test]

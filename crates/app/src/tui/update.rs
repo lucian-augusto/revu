@@ -397,6 +397,12 @@ fn on_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                 }
                 Vec::new()
             }
+            // One switch for both tabs, kept for every pull request.
+            KeyCode::Char('M') if screen.tab != PullRequestTab::Assistant => {
+                app.markdown = app.markdown.other();
+                screen.switch_markdown(app.markdown);
+                Vec::new()
+            }
             _ => pull_request::on_key(screen, key),
         },
     }
