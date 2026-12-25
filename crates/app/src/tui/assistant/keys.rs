@@ -78,9 +78,15 @@ pub fn on_typing_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
     let tab = &mut screen.assistant;
     match key.code {
         KeyCode::Esc => tab.typing = false,
-        // Backspace with nothing typed lets the line asked about go.
+        // Backspace with nothing typed lets the line asked about go. Said
+        // in the status bar, as a held Backspace can get here unawares,
+        // and Enter then starts a full review.
         KeyCode::Backspace if tab.line.text().is_empty() && tab.about.is_some() => {
             tab.about = None;
+            app.status = Some(Status::info(
+                "No longer about the line: Enter with nothing typed reviews the whole pull \
+                 request. A on a line attaches one again.",
+            ));
         }
         KeyCode::Enter if key.modifiers == KeyModifiers::NONE => {
             // Nothing typed is a full review, or with a line, "explain
@@ -566,8 +572,14 @@ mod tests {
         typed(&mut app, "x");
         press(&mut app, KeyCode::Backspace);
         assert!(attached(&mut app).is_some(), "it erased the x");
+        assert_eq!(status(&app), "");
         press(&mut app, KeyCode::Backspace);
         assert_eq!(attached(&mut app), None);
+        assert_eq!(
+            status(&app),
+            "No longer about the line: Enter with nothing typed reviews the whole pull request. \
+             A on a line attaches one again."
+        );
         let effects = press(&mut app, KeyCode::Enter);
         assert_eq!(asked(&effects), &Ask::FullReview);
     }
