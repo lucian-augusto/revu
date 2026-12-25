@@ -81,6 +81,10 @@ Every full review has a security section, even a short one. Build it on a threat
    network request, the screen, a model's prompt, a write to a remote service.
 3. **Say what holds and why** (`path:line`, a type, a test), then the findings, ranked by real
    risk, not theoretical risk.
+4. **Bound each claim by what you checked.** Name what it rests on (the paths, inputs or code you
+   read) and say "not checked" for what lies beyond them. A claim stated wider than its evidence
+   is worse than no claim: write "the three callers in the diff pass only checked paths; callers
+   outside it: not checked", not "every path is checked".
 
 Prefer fixes that make the bug impossible to write over "be careful": validated types at the
 boundary, secret wrappers that won't print, allow-lists over block-lists, URLs and paths built
@@ -101,6 +105,13 @@ For each finding, decide its severity and where it belongs.
   gives a false reason.
 - **OPTIONAL**: a nice-to-have.
 - **Note, no change needed**: something the reviewer should know.
+
+**Grade by what the code proves.** You can't run anything, so a finding is HIGH or MEDIUM only
+when the code makes it certain: quote the lines that do (`path:line`). One that rests on what you
+couldn't check (a calculation you couldn't run, a version or a setting you can't see, code outside
+what you can read) is at most LOW, labelled "from reading". It says what would raise it and how the
+author can check, so a real problem isn't lost: "LOW, from reading (MEDIUM if git is older than
+2.44 and the user's config allows the protocol: try it with such a config)".
 
 Where: **here** (in this pull request), **here or issue** (the author's call), or **later (not a
 request)**, advice for planned follow-up work.
@@ -137,10 +148,11 @@ Analysis only when it has nothing to say.
 "not checked: <reason>".>
 
 **Security** (threat model: <who controls which input>):
-- **<Claim>.** <Why it holds, with path:line.>
+- **<Claim>.** <Why it holds, with path:line; what it rests on, and "not checked:" beyond it.>
 
 **Finding 1, <SEVERITY> (<where>): <the problem in one line>.**
-- **What happens:** <a concrete scenario: the input or state, then the wrong result.>
+- **What happens:** <a concrete scenario: the input or state, then the wrong result; the lines
+  that make it certain, or "from reading" and what it depends on.>
 - **Why it matters:** <the consequence for users or for security.>
 - **Fix:** <one preferred fix; an alternative if useful.>
 - **Test:** <the test that would catch it.>
