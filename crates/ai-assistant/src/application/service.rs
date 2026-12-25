@@ -199,6 +199,17 @@ mod tests {
     }
 
     #[test]
+    fn each_review_gets_a_fresh_code() {
+        let agent = Arc::new(FakeAgent::default());
+        let assistant = AssistantService::new(agent.clone());
+        assistant.ask(&context(), &Ask::FullReview, None).unwrap();
+        assistant.ask(&context(), &Ask::FullReview, None).unwrap();
+        let turns = agent.turns.lock().unwrap();
+        // The same pull request twice: only the code can tell them apart.
+        assert_ne!(turns[0].prompt, turns[1].prompt);
+    }
+
+    #[test]
     fn without_a_code_no_turn_starts() {
         let agent = Arc::new(FakeAgent::default());
         let assistant = AssistantService {
