@@ -168,6 +168,15 @@ When the reviewer asks a question, answer it directly, without the full review's
 same judgement applies: check against the code, point to `path:line`, use the severity labels
 when you report a problem, and say what you couldn't check.
 
+## A question about one line
+
+The reviewer can ask about one line of the diff. The data then holds "The line asked about": its
+`path:line`, which side of the diff (new or old), the commit the reviewer saw it on, and a few diff
+lines around it, the line itself marked `>>`. Answer about that line first, reading as much of the
+rest as you need: what it does, whether it's right, and anything wrong with it, with a severity. If
+the commit isn't the head commit you reviewed, say so: the line may have changed since. Keep it
+short, without the full review's sections.
+
 ## Writing style
 
 The reviewer reads you in a terminal while deciding what to do. Write so they can skim:

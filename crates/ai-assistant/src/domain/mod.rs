@@ -4,7 +4,9 @@ mod error;
 mod prompt;
 mod session;
 
-pub use ask::{Ask, MAX_QUESTION_CHARS, Question, QuestionError};
+pub use ask::{
+    Ask, LINES_AROUND, LineAsk, MAX_LINE_CHARS, MAX_QUESTION_CHARS, Question, QuestionError,
+};
 pub use context::{ContextFile, Discussion, Missing, Remark, ReviewContext, Thread, ThreadLine};
 pub use error::AssistError;
 pub use prompt::{
