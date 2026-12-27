@@ -1,5 +1,7 @@
 //! The Summary tab: status, reviewers, description and conversation.
 
+use std::ops::Range;
+
 use jiff::Timestamp;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -163,6 +165,24 @@ impl SummaryCache {
         &self.rows
     }
 
+    /// Section `n`'s rows: from the n-th of revu's own lines (the first
+    /// row, for 0) to the next one. Both views have the same sections.
+    pub(super) fn section(&self, n: usize) -> Range<usize> {
+        let mut own = self.own_rows();
+        let start = match n {
+            0 => 0,
+            n => own.nth(n - 1).unwrap_or(self.rows.len()),
+        };
+        let end = own.next().unwrap_or(self.rows.len());
+        start..end.max(start)
+    }
+
+    /// The section `row` is in, and how many rows into it.
+    pub(super) fn place_of(&self, row: usize) -> (usize, usize) {
+        let n = self.own_rows().take_while(|&own| own <= row).count();
+        (n, row - self.section(n).start)
+    }
+
     /// The rows revu's own lines start on. Both views have the same ones,
     /// so the n-th is the same place in either.
     fn own_rows(&self) -> impl Iterator<Item = usize> {
@@ -176,30 +196,36 @@ impl SummaryCache {
 
 impl PullRequestScreen {
     /// `M`: the Summary laid out again for `view`, keeping the reader's
-    /// place: the same line of revu's own (a comment's header) at or above
-    /// the top row goes to the top, and a kept search shows its match
-    /// again from there. Not laid out yet, it's built at the next draw.
+    /// place. Both views have the same lines of revu's own (headers), so
+    /// the top row keeps its section and how far into it it was, scaled to
+    /// the section's new length; a kept search shows the same match of
+    /// that section again. Not laid out yet, it's built at the next draw.
     pub(crate) fn switch_markdown(&mut self, view: markdown::View) {
         // The Files tab follows the cursor's line, which both views share.
         self.files.free = false;
+        let Some(old) = self.summary.get_mut().take() else {
+            return;
+        };
         let Some(pr) = self.pull_request.as_deref() else {
             return;
         };
-        let mut cache = self.summary.borrow_mut();
-        let Some(old) = cache.take().filter(|old| old.view != view && old.width > 0) else {
+        if old.view == view || old.width == 0 {
             return;
-        };
+        }
+        let mut old = old;
         let top = self.scroll.min(self.max_scroll.get());
-        let nth = old.own_rows().take_while(|&row| row <= top).count();
+        let (section, into) = old.place_of(top);
+        let was = old.section(section).len().max(1);
+        let found = self.match_place(&mut old);
         let mut new = SummaryCache::new(summary(pr, Timestamp::now(), view), view);
         let total = new.rows(old.width).len();
-        let row = new.own_rows().nth(nth.saturating_sub(1)).unwrap_or(0);
-        *cache = Some(new);
-        drop(cache);
+        let now = new.section(section);
+        let row = now.start + (into * now.len() + was / 2) / was;
+        *self.summary.get_mut() = Some(new);
         self.max_scroll
             .set(total.saturating_sub(self.summary_height.get()));
         self.scroll = row.min(self.max_scroll.get());
-        self.find_again_from(row);
+        self.show_match_again(found);
     }
 }
 

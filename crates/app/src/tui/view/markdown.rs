@@ -76,6 +76,7 @@ pub fn blocks(text: &str, view: View) -> Vec<Block> {
     match view {
         View::Rendered => render(text),
         View::Raw => source_lines(text)
+            .into_iter()
             .map(|line| Block {
                 levels: Vec::new(),
                 spans: vec![Span::raw(plain(&line.replace('\t', "    ")))],
@@ -84,19 +85,30 @@ pub fn blocks(text: &str, view: View) -> Vec<Block> {
     }
 }
 
-/// The lines of `text`, ended by `\n`, `\r\n` or a lone `\r`, as
-/// CommonMark ends them; a last line break ends the last line.
-fn source_lines(text: &str) -> impl Iterator<Item = &str> {
-    // `""` has no lines; `"\n"` has one, empty.
-    let body = text
-        .strip_suffix("\r\n")
-        .or_else(|| text.strip_suffix(['\n', '\r']))
-        .unwrap_or(text);
-    (!text.is_empty())
-        .then_some(body)
-        .into_iter()
-        .flat_map(|body| body.split('\n'))
-        .flat_map(|line| line.strip_suffix('\r').unwrap_or(line).split('\r'))
+/// The lines of `text`, each ended by `\r\n`, `\n` or a lone `\r`, as
+/// CommonMark ends them; a line break at the end ends the last line.
+fn source_lines(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut lines = Vec::new();
+    let (mut start, mut at) = (0, 0);
+    while at < bytes.len() {
+        let end = match (bytes[at], bytes.get(at + 1)) {
+            (b'\r', Some(b'\n')) => 2,
+            (b'\r' | b'\n', _) => 1,
+            _ => 0,
+        };
+        if end == 0 {
+            at += 1;
+        } else {
+            lines.push(&text[start..at]);
+            at += end;
+            start = at;
+        }
+    }
+    if start < text.len() {
+        lines.push(&text[start..]);
+    }
+    lines
 }
 
 /// `text` as Markdown, one [`Block`] per line to draw.
@@ -668,6 +680,8 @@ mod tests {
         assert_eq!(raw("a\r"), ["a"]);
         assert_eq!(raw("a\r\n"), ["a"]);
         assert_eq!(raw("\n"), [""]);
+        // A lone `\r`, then `\r\n`: two line ends, so an empty line.
+        assert_eq!(raw("a\r\r\n"), ["a", ""]);
     }
 
     fn style_of(markdown: &str, word: &str) -> Style {

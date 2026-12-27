@@ -12,6 +12,7 @@ use std::ops::Range;
 use crossterm::event::KeyEvent;
 
 use super::PullRequestScreen;
+use super::summary::SummaryCache;
 use crate::tui::search::{Outcome, Search};
 
 /// Rows shown above the one found, for context.
@@ -29,6 +30,9 @@ pub struct SummarySearch {
     current: Option<(u16, usize)>,
     /// The last `n` or `N` went around an end.
     wrapped: bool,
+    /// The match `M` couldn't show, as no row of its section has it in
+    /// this view: its section and how many matches came before it there.
+    lost: Option<(usize, usize)>,
 }
 
 impl SummarySearch {
@@ -91,22 +95,51 @@ impl PullRequestScreen {
             .map_or(0, |cache| cache.width())
     }
 
-    /// After the rows changed (the Markdown view): a kept search's match
-    /// again, the first at or after `row`, around the end.
-    pub(super) fn find_again_from(&mut self, row: usize) {
-        if self
-            .summary_search
-            .as_ref()
-            .is_none_or(|s| s.current.is_none())
-        {
-            return;
+    /// Where the kept search's match is in `cache`, laid out before `M`:
+    /// its section, and how many matches of that section come before it.
+    /// With none in view, the one `M` couldn't show, if any.
+    pub(super) fn match_place(&self, cache: &mut SummaryCache) -> Option<(usize, usize)> {
+        let search = self.summary_search.as_ref()?;
+        let needle = search.search.needle()?;
+        match search.current {
+            Some((width, row)) if width == cache.width() => {
+                let (section, _) = cache.place_of(row);
+                let start = cache.section(section).start;
+                let before = cache
+                    .rows_with(&needle)
+                    .iter()
+                    .filter(|&&found| (start..row).contains(&found))
+                    .count();
+                Some((section, before))
+            }
+            _ => search.lost,
         }
-        let found = self.summary_rows_found();
-        match found.iter().find(|&&at| at >= row).or(found.first()) {
-            Some(&at) => self.show_row(at),
+    }
+
+    /// After `M`: the match at `place` again (the last of its section if
+    /// it has fewer). If the section has none in this view, it's kept for
+    /// the next `M`.
+    pub(super) fn show_match_again(&mut self, place: Option<(usize, usize)>) {
+        let Some((section, before)) = place else {
+            return;
+        };
+        let rows = self
+            .summary
+            .borrow()
+            .as_ref()
+            .map(|cache| cache.section(section))
+            .unwrap_or_default();
+        let found: Vec<usize> = self
+            .summary_rows_found()
+            .into_iter()
+            .filter(|row| rows.contains(row))
+            .collect();
+        match found.get(before).or(found.last()) {
+            Some(&row) => self.show_row(row),
             None => {
                 if let Some(search) = &mut self.summary_search {
                     search.current = None;
+                    search.lost = Some((section, before));
                 }
             }
         }
@@ -118,6 +151,7 @@ impl PullRequestScreen {
         self.scroll = row.saturating_sub(CONTEXT).min(self.max_scroll.get());
         if let Some(search) = &mut self.summary_search {
             search.current = Some((width, row));
+            search.lost = None;
         }
     }
 
@@ -135,6 +169,7 @@ impl PullRequestScreen {
                     origin,
                     current: None,
                     wrapped: false,
+                    lost: None,
                 });
             }
         }
@@ -156,6 +191,7 @@ impl PullRequestScreen {
                 self.scroll = origin;
                 if let Some(search) = &mut self.summary_search {
                     search.current = None;
+                    search.lost = None;
                 }
             }
         }
@@ -205,6 +241,7 @@ impl PullRequestScreen {
         if let Some(search) = &mut self.summary_search {
             search.current = None;
             search.wrapped = false;
+            search.lost = None;
         }
     }
 }
@@ -387,6 +424,7 @@ mod tests {
             origin: 0,
             current: Some((110, 5)),
             wrapped: false,
+            lost: None,
         };
         assert_eq!(
             search.note(&[5, 9], 0..10, 110).trim(),
@@ -454,7 +492,7 @@ mod tests {
         let mut app = long_summary();
         key(&mut app, KeyCode::Char('/'));
         let mut effects = Vec::new();
-        for c in "axsCRrO12q?jG".chars() {
+        for c in "axsCRrO12q?jGM".chars() {
             effects.extend(press(&mut app, KeyCode::Char(c)));
         }
         effects.extend(press(&mut app, KeyCode::Tab));
@@ -464,8 +502,9 @@ mod tests {
         assert!(screen.open_window().is_none());
         assert_eq!(
             screen.summary_search.as_ref().unwrap().search.editor.text(),
-            "axsCRrO12q?jG"
+            "axsCRrO12q?jGM"
         );
+        assert_eq!(app.markdown, crate::tui::view::markdown::View::Rendered);
         assert!(!app.show_help);
     }
 
@@ -540,14 +579,107 @@ mod tests {
                 "{screen}"
             );
         }
-        // Without the search, the same place.
+        // Without the search, the same place: comment 20's end in view.
         key(&mut app, KeyCode::Esc);
         for _ in 0..2 {
             key(&mut app, KeyCode::Char('M'));
             let screen = shown(&app);
+            assert!(screen.contains("c20end"), "{screen}");
+        }
+    }
+
+    /// 30 comments, each with `word` on two lines (`… in 7, first`,
+    /// `… in 7, second`), a code fence and a `===` heading.
+    fn conversation_with(word: &str) -> App {
+        let mut pr = fixtures::pull_request(42);
+        let comment = pr.conversation[0].clone();
+        pr.conversation = (1..=30)
+            .map(|n| revu_pull_requests::domain::Comment {
+                author: format!("u{n}"),
+                body: format!(
+                    "Heading {n}\n===\n\n{word} in {n}, first\n\n```\ncode\n```\n{word} in {n}, second"
+                ),
+                ..comment.clone()
+            })
+            .collect();
+        loaded(pr)
+    }
+
+    fn shown(app: &App) -> String {
+        rows(&draw(app)).join("\n")
+    }
+
+    #[test]
+    fn m_keeps_the_match_that_was_current() {
+        let mut app = conversation_with("seen");
+        key(&mut app, KeyCode::Char('/'));
+        type_text(&mut app, "seen");
+        key(&mut app, KeyCode::Enter);
+        for _ in 1..40 {
+            key(&mut app, KeyCode::Char('n'));
+        }
+        assert!(shown(&app).contains(" 40 of 60 "), "{}", shown(&app));
+        for _ in 0..4 {
+            key(&mut app, KeyCode::Char('M'));
+            let screen = shown(&app);
             assert!(
-                screen.contains("u20 ") && screen.contains("c20end"),
+                screen.contains(" 40 of 60 ") && screen.contains("seen in 20, second"),
                 "{screen}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_match_the_other_view_lacks_comes_back() {
+        // `**` is drawn only as written.
+        let mut app = conversation_with("**b**");
+        key(&mut app, KeyCode::Char('M'));
+        key(&mut app, KeyCode::Char('/'));
+        type_text(&mut app, "**b");
+        key(&mut app, KeyCode::Enter);
+        for _ in 1..40 {
+            key(&mut app, KeyCode::Char('n'));
+        }
+        assert!(shown(&app).contains(" 40 of 60 "), "{}", shown(&app));
+        key(&mut app, KeyCode::Char('M'));
+        assert!(shown(&app).contains("not found"), "{}", shown(&app));
+        key(&mut app, KeyCode::Char('M'));
+        let screen = shown(&app);
+        assert!(
+            screen.contains(" 40 of 60 ") && screen.contains("**b** in 20, second"),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn m_keeps_the_place_inside_a_long_description() {
+        let mut pr = fixtures::pull_request(42);
+        let lines: Vec<String> = (1..=200)
+            .map(|n| match n % 20 {
+                // Rows only one view draws: a heading's `===`, a closing fence.
+                0 => format!("Part {n}\n==="),
+                10 => format!("```\nline {n}\n```"),
+                _ => format!("line {n}"),
+            })
+            .collect();
+        pr.details.body = lines.join("\n");
+        let mut app = loaded(pr);
+        pr_screen(&mut app).scroll = 150;
+        let before = shown(&app);
+        // The 7th line of text in view, as `line 157`.
+        let middle = before
+            .lines()
+            .filter_map(|row| row.split("│ line ").nth(1))
+            .map(|rest| rest.split_whitespace().next().unwrap_or_default())
+            .nth(6)
+            .map(|number| format!("line {number}"))
+            .unwrap_or_else(|| panic!("{before}"));
+        for _ in 0..4 {
+            key(&mut app, KeyCode::Char('M'));
+            let screen = shown(&app);
+            assert!(
+                screen.contains(&format!("│ {middle} ")),
+                "{middle}: {screen}"
             );
         }
     }
