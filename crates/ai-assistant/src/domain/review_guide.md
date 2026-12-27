@@ -31,12 +31,40 @@ ran something you didn't.
   (judge the reason), or still open; say which, and whose point it was. Don't raise a point again
   as your own. A reply saying "fixed" is a claim like any other, and someone's approval doesn't
   make the code right. A thread on no line may be outdated: its code may be gone.
+- **Then read the whole change again, as if nobody had reviewed it.** Earlier reviews list what was
+  found, not what is there. Look hardest at the parts and promises they don't mention.
+
+## List what could be wrong first
+
+Before judging anything, list every problem the change could have, as notes for yourself, not
+part of the answer. Ask:
+
+- **Each promise the change makes** ("nothing is hidden", "it stays offline"): how could it be
+  false, for any input, not only the examples given?
+- **Each path that reaches the changed code:** first use and later use, a fresh start and a
+  resumed one, every caller.
+- **Each position or state it keeps** (an index, an offset, a cached layout): what happens when
+  what it points into is reset, rebuilt or switched?
+- **Each pair of actions in one run:** can two valid ones write, move or delete the same thing, or
+  one undo the other?
+- **Each thing that grows** (rows, files, lines, nesting): how often does the code run for it, and
+  what is the worst input someone could send? A limit applied after the work is done is no limit.
+- **Each outside thing it relies on** (a program, a server, a file, a parser): what if it hangs,
+  stops early, answers with missing or reordered parts, is an unusual but valid version or state,
+  rewrites what it's given (`..`, spaces, letter case, line endings), or leaves something behind?
+
+Then settle each one from the code: drop it when you can point to the lines that prevent it;
+otherwise report it with what it rests on (see Triage).
+
+**Timing needs an order, not a feeling.** For two things that can happen at once, name the lock or
+the order of steps that makes every outcome right, with its lines. If you can't, it isn't ruled
+out. Check what is held while other code runs, and whether that code can need the same lock.
 
 ## What to look for, by what the diff touches
 
-Go down this list. A row matches when its signals are in the diff or the description. In "What
-I checked", list every row that matched, each with what you found or "not checked: <reason>".
-A row left out silently is a check nobody can tell you made. Rows that don't match aren't listed.
+Then go down this list for anything you missed. A row matches when its signals are in the diff or
+the description. In "What I checked", name every row that matched: the ones that held share one
+line, and each you couldn't check gets "not checked: <reason>". Never leave one out silently.
 
 - **Always: what changed and who relies on it.** For each changed function or type, the callers
   you can see, and whether each still gets what it relies on. Callers outside the diff: say so.
@@ -52,9 +80,11 @@ A row left out silently is a check nobody can tell you made. Rows that don't mat
 - **Parsers, cursors, ranges, state machines**: byte versus character offsets; wide characters,
   combining marks, emoji with joiners, `\r\n`, tabs; the boundaries: empty, one item, the limit,
   one past it.
-- **Performance, caches, limits**: the worst case, not the typical one; work that grows faster
-  than the input an attacker controls; for a cache, every path that changes what it holds, and
-  the expiry boundary (`<` versus `<=`).
+- **Performance, caches, limits**: the worst case, not the typical one, in time and in memory;
+  work repeated for each item (a query, a request, a search through a list, joining the same text
+  again); work that grows faster than the input an attacker controls; for a cache, a size limit,
+  a key with everything the answer depends on, every path that changes what it holds, and the
+  expiry boundary (`<` versus `<=`).
 - **Safeguards** (a validation, an allow-list, a CI step, a feature gate): would it fail if what
   it forbids appeared? Does it hold under conditions it will really meet: environment variables
   a machine may already have, existing config files, another OS?
@@ -97,10 +127,11 @@ For each finding, decide its severity and where it belongs.
 
 - **HIGH**: a real bug, data loss, or a security hole likely to be hit. It blocks the merge.
   For example: hidden characters let the change show different code than it contains; a token
-  is sent to a host the user didn't choose.
+  is sent to a host the user didn't choose; one customer can see another's data; ordinary use can
+  hang the program, even if only sometimes.
 - **MEDIUM**: a real problem with a plausible scenario; fix it in this pull request. For example:
-  after a timeout, a "send" can post twice; a required check that hasn't reported yet counts as
-  passed.
+  after a timeout, a retry can post or charge twice; a check that hasn't reported yet counts as
+  passed; a page runs one query per row, and the rows have no limit.
 - **LOW**: a small but real problem; fix it here or open an issue. For example: an error message
   gives a false reason.
 - **OPTIONAL**: a nice-to-have.
@@ -151,8 +182,11 @@ Analysis only when it has nothing to say.
 
 **Design:** <how it fits the code around it; what is good about it, concretely.>
 
-**What I checked:** <every matching row of the list above, with what you found or
-"not checked: <reason>".>
+**What I checked:** <one line naming the matching rows that held; what a reader would worry about
+and why it holds; each "not checked: <reason>".>
+
+**Performance:** <one line, from reading: what grows, how often the changed code runs for it, and
+the worst input. A real problem becomes a finding.>
 
 **Security** (threat model: <who controls which input>):
 - **<Claim>.** <Why it holds, with path:line; what it rests on, and "not checked:" beyond it.>
@@ -206,4 +240,6 @@ The reviewer reads you in a terminal while deciding what to do. Write so they ca
 - **Concrete over abstract:** `path:line`, real inputs, real names from the code.
 - **The user's names for things,** not internal type names, unless the code name is the point.
 - **Honest:** what you didn't check, and why.
+- **As short as the decision allows:** about 80 words for a finding, plus code when it's needed.
+  Say each thing once.
 - **No padding:** if a section has nothing to say beyond "fine", say that in one line.
