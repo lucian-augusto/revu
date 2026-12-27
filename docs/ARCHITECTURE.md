@@ -345,6 +345,11 @@ no second, weaker setup.
     marked as possibly incomplete.
   - Listing a commit's tree counts its folders against the limit, so a tree of nested folders and no file
     (a few kilobytes that unfold into billions of paths) stops at the limit at once.
+  - No path longer than 4,096 bytes is read, and no more than one path's worth of git's output is held at a
+    time: git nests folders thousands deep with names of any length, so a few megabytes of objects would
+    otherwise list as gigabytes of paths. Such a commit is refused as a whole, without naming the path.
+  - A commit git can't open or read is an error, not a missing commit, so revu doesn't suggest a fetch that
+    wouldn't help.
 - So nothing that builds or runs project code (`cargo`, `npm`, `make`, test runners, build scripts) can run either.
 - **`gh` is not available to the agent.** It would give it the user's GitHub identity and a way to post.
   revu fetches PR data itself and passes it in the prompt, or writes it to the scratch dir.

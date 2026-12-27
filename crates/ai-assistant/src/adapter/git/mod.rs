@@ -19,14 +19,16 @@
 //!   from `.gitattributes` runs.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 
 use revu_kernel::CommitSha;
 
-use crate::domain::{CheckoutError, CommitInfo, EntryKind, Log, ObjectId, Tree, TreeEntry};
+use crate::domain::{
+    CheckoutError, CommitInfo, EntryKind, Log, MAX_PATH_BYTES, ObjectId, Tree, TreeEntry,
+};
 use crate::port::outbound::Checkout;
 
 #[cfg(test)]
@@ -49,6 +51,14 @@ const CONFIG: &[&str] = &[
     "safe.bareRepository=explicit",
     "color.ui=never",
 ];
+
+/// The longest `<mode> <type> <id> <size>\t` before a path in `ls-tree -l`:
+/// 6 + 6 + 64 + 20 digits and 4 separators fit with room to spare.
+const HEADER_BYTES: usize = 128;
+
+/// The most read of one `ls-tree` record, its NUL included: a record that
+/// fills it holds a path past [`MAX_PATH_BYTES`].
+const RECORD_BYTES: usize = HEADER_BYTES + MAX_PATH_BYTES + 1;
 
 /// What git keeps of revu's environment: where to find programs and the
 /// reviewer's own git config, and the temporary folder. Windows names are
@@ -160,13 +170,15 @@ impl Checkout for GitCheckout {
         }
         let object = format!("{commit}^{{commit}}");
         let found = self.output(&["cat-file", "-e", "--end-of-options", &object])?;
+        let what = said(&found.stderr);
         if found.status.success() {
             Ok(true)
-        } else if said(&found.stderr).contains("Not a valid object name") {
-            // Not there, or not a commit.
+        } else if what.contains("Not a valid object name") && !what.contains("unable to open") {
+            // Not there, or not a commit. An object git can't open is
+            // there, and says so first: fetching wouldn't help.
             Ok(false)
         } else {
-            Err(CheckoutError::Git(said(&found.stderr)))
+            Err(CheckoutError::Git(what))
         }
     }
 
@@ -189,16 +201,11 @@ impl Checkout for GitCheckout {
         let mut listed = 0;
         let mut record = Vec::new();
         loop {
-            record.clear();
-            let read = stdout.read_until(0, &mut record);
-            match read {
-                Ok(0) => break,
-                Ok(_) => {}
+            let next = match next_record(&mut stdout, &mut record) {
+                Ok(Next::End) => break,
+                Ok(next) => next,
                 Err(e) => return Err(stop(child, &e.to_string())),
-            }
-            if record.last() == Some(&0) {
-                record.pop();
-            }
+            };
             if listed == max {
                 tree.more = true;
                 let _ = child.kill();
@@ -206,12 +213,20 @@ impl Checkout for GitCheckout {
                 return Ok(tree);
             }
             listed += 1;
+            if next == Next::TooLong {
+                let _ = stop(child, "");
+                return Err(CheckoutError::PathTooLong(commit.clone()));
+            }
             match entry(&record) {
                 Some(Listed::Entry(entry)) => tree.entries.push(entry),
                 Some(Listed::Folder) => {}
                 Some(Listed::Missing) => {
                     let _ = stop(child, "");
                     return Err(CheckoutError::MissingObjects(commit.clone()));
+                }
+                Some(Listed::TooLong) => {
+                    let _ = stop(child, "");
+                    return Err(CheckoutError::PathTooLong(commit.clone()));
                 }
                 None => return Err(stop(child, "an entry of the tree couldn't be read.")),
             }
@@ -343,6 +358,34 @@ fn same_name(kept: &str, name: &OsStr) -> bool {
     }
 }
 
+/// What [`next_record`] read.
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    Record,
+    /// [`RECORD_BYTES`] and no end: its path is too long.
+    TooLong,
+    /// The listing is over.
+    End,
+}
+
+/// The next record of `ls-tree -z` into `record`, its NUL taken off.
+/// Never more than [`RECORD_BYTES`] are read: one path can be megabytes.
+fn next_record(stdout: &mut impl BufRead, record: &mut Vec<u8>) -> io::Result<Next> {
+    record.clear();
+    stdout.take(RECORD_BYTES as u64).read_until(0, record)?;
+    Ok(if record.is_empty() {
+        Next::End
+    } else if record.last() == Some(&0) {
+        record.pop();
+        Next::Record
+    } else if record.len() == RECORD_BYTES {
+        Next::TooLong
+    } else {
+        // The last record, without its NUL.
+        Next::Record
+    })
+}
+
 /// A line of `ls-tree -l`.
 enum Listed {
     Entry(TreeEntry),
@@ -350,6 +393,8 @@ enum Listed {
     Folder,
     /// A file the clone lacks: git can't tell its size, and prints `BAD`.
     Missing,
+    /// A path longer than [`MAX_PATH_BYTES`].
+    TooLong,
 }
 
 /// One line of `ls-tree -l`: `<mode> <type> <id> <size>\t<path>`.
@@ -368,6 +413,9 @@ fn entry(record: &[u8]) -> Option<Listed> {
     );
     if fields.next().is_some() || path.is_empty() {
         return None;
+    }
+    if path.len() > MAX_PATH_BYTES {
+        return Some(Listed::TooLong);
     }
     let kind = match mode {
         "040000" if size == "-" => return Some(Listed::Folder),
@@ -404,7 +452,10 @@ fn read_batch(
     let mut header = Vec::new();
     for entry in entries {
         header.clear();
-        stdout
+        // `<id> blob <size>`: git writes it from revu's id, but a line is
+        // read only so far.
+        (&mut *stdout)
+            .take(HEADER_BYTES as u64)
             .read_until(b'\n', &mut header)
             .map_err(|e| CheckoutError::Run(e.to_string()))?;
         let header = std::str::from_utf8(&header)

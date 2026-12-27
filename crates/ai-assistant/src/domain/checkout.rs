@@ -34,6 +34,14 @@ pub enum EntryKind {
     Submodule,
 }
 
+/// The longest path read from a tree, in bytes: as long as Linux allows,
+/// and far past any real project's. git stores paths of any length and
+/// nests folders thousands deep, so without it a few megabytes of objects
+/// list as gigabytes of paths.
+pub const MAX_PATH_BYTES: usize = 4096;
+// [`CheckoutError::PathTooLong`]'s message says it in words.
+const _: () = assert!(MAX_PATH_BYTES == 4096);
+
 /// One entry of a commit's tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeEntry {
@@ -99,6 +107,13 @@ pub enum CheckoutError {
         .0.short()
     )]
     MissingObjects(CommitSha),
+    /// A path in the commit is longer than [`MAX_PATH_BYTES`]. The path
+    /// itself stays out of the message: its author picked it.
+    #[error(
+        "A path in commit {} is longer than 4,096 bytes, so revu doesn't read its files.",
+        .0.short()
+    )]
+    PathTooLong(CommitSha),
     /// git couldn't be started.
     #[error("git couldn't be run: {0}")]
     Run(String),

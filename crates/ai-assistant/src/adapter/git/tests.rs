@@ -421,6 +421,158 @@ fn a_tree_of_folders_alone_stops_at_the_limit_at_once() {
 }
 
 #[test]
+fn a_tree_of_long_names_nested_deep_stops_at_the_first_long_path() {
+    // 2,048 folders, each named with 1,000 bytes and holding a file: git
+    // stores it in a few megabytes and would list it as about 4 GB of
+    // paths. It must stop at the first path past the limit, five folders
+    // down.
+    let repo = Repo::new();
+    let file = repo.blob(b"x\n");
+    let name = "n".repeat(1000);
+    let mut mktree = Command::new("git")
+        .env_clear()
+        .envs(test_env(&repo.home()))
+        .current_dir(repo.dir())
+        .args(["mktree", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = mktree.stdin.take().unwrap();
+    let mut output = io::BufReader::new(mktree.stdout.take().unwrap());
+    let mut tree = String::new();
+    for depth in 0..=2048 {
+        let folder = if depth == 0 {
+            String::new()
+        } else {
+            format!("040000 tree {tree}\t{name}\n")
+        };
+        write!(input, "{folder}100644 blob {file}\tf\n\n").unwrap();
+        input.flush().unwrap();
+        tree.clear();
+        output.read_line(&mut tree).unwrap();
+        tree.truncate(tree.trim_end().len());
+    }
+    drop(input);
+    assert!(mktree.wait().unwrap().success());
+    let head = repo.git(&["commit-tree", &tree, "-m", "deep"]);
+    let commit = sha(&head);
+    let checkout = repo.checkout();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(checkout.tree(&commit, 10_000));
+    });
+    let listed = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the listing went on past the long path");
+    assert_eq!(listed, Err(CheckoutError::PathTooLong(sha(&head))));
+}
+
+#[test]
+fn a_path_is_listed_up_to_the_limit_and_no_further() {
+    let repo = Repo::new();
+    let file = repo.blob(b"x\n");
+    let tree_of = |name: &str| {
+        let listing = format!("100644 blob {file}\t{name}\n");
+        repo.git_in(&repo.dir(), &["mktree"], listing.as_bytes())
+    };
+    let longest = "a".repeat(MAX_PATH_BYTES);
+    let fits = repo.git(&["commit-tree", &tree_of(&longest), "-m", "fits"]);
+    let listed = repo.checkout().tree(&sha(&fits), 10).unwrap();
+    assert_eq!(listed.entries.len(), 1);
+    assert_eq!(listed.entries[0].path, longest.as_bytes());
+
+    // One byte more is refused, though the record holding it is shorter
+    // than the most read of one.
+    let over = repo.git(&[
+        "commit-tree",
+        &tree_of(&format!("{longest}a")),
+        "-m",
+        "over",
+    ]);
+    assert_eq!(
+        repo.checkout().tree(&sha(&over), 10),
+        Err(CheckoutError::PathTooLong(sha(&over)))
+    );
+    assert_eq!(
+        CheckoutError::PathTooLong(sha(&over)).to_string(),
+        format!(
+            "A path in commit {} is longer than 4,096 bytes, so revu doesn't read its files.",
+            &over[..7]
+        )
+    );
+}
+
+#[test]
+fn a_record_is_never_read_past_its_limit() {
+    // 64 MiB with no NUL: one name, as long as git allows.
+    let mut endless = io::BufReader::new(io::Read::take(io::repeat(b'n'), 64 << 20));
+    let mut record = Vec::new();
+    assert_eq!(
+        next_record(&mut endless, &mut record).unwrap(),
+        Next::TooLong
+    );
+    assert_eq!(record.len(), RECORD_BYTES);
+
+    let mut two = io::BufReader::new(&b"first\0last"[..]);
+    assert_eq!(next_record(&mut two, &mut record).unwrap(), Next::Record);
+    assert_eq!(record, b"first");
+    assert_eq!(next_record(&mut two, &mut record).unwrap(), Next::Record);
+    assert_eq!(record, b"last");
+    assert_eq!(next_record(&mut two, &mut record).unwrap(), Next::End);
+}
+
+/// The file git keeps `object` in, unpacked.
+fn loose(repo: &Repo, object: &str) -> std::path::PathBuf {
+    let file = repo
+        .dir()
+        .join(".git/objects")
+        .join(&object[..2])
+        .join(&object[2..]);
+    assert!(file.is_file());
+    file
+}
+
+#[test]
+fn a_corrupt_commit_is_an_error_not_a_missing_one() {
+    let repo = Repo::new();
+    let head = repo.commit(&[], None, "head");
+    let file = loose(&repo, &head);
+    // git leaves its objects read-only.
+    let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&file, permissions).unwrap();
+    std::fs::write(&file, b"not an object").unwrap();
+    let found = repo.checkout().has_commit(&sha(&head));
+    assert!(
+        matches!(&found, Err(CheckoutError::Git(said)) if said.contains("unable to unpack")),
+        "{found:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_commit_is_an_error_not_a_missing_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new();
+    let head = repo.commit(&[], None, "head");
+    let file = loose(&repo, &head);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&file).is_ok() {
+        // Run as root: nothing is unreadable.
+        return;
+    }
+    let found = repo.checkout().has_commit(&sha(&head));
+    // Put back, so the folder can be cleaned up.
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    assert!(
+        matches!(&found, Err(CheckoutError::Git(said)) if said.contains("unable to open")),
+        "{found:?}"
+    );
+}
+
+#[test]
 fn a_folder_that_isnt_there_is_said_so() {
     let repo = Repo::new();
     let gone = repo.root.path().join("gone");
