@@ -435,8 +435,8 @@ stay as written (a `\r\n` one too) and tables stay as text. `M` shows it as writ
 escapes, spacing and tables rendering changes: each line (ended by `\n`, `\r\n` or a lone `\r`, as in
 CommonMark) cleaned, its tabs four spaces, behind the gutter, and the panel says "raw Markdown (M)". The
 place is kept. Both views have the same lines of revu's own (headers), so on the Summary the top row keeps
-its section and how far into it it was, scaled to the section's new length, and a kept search shows the
-same match of that section again (the last, if it has fewer; one the other view lacks comes back with
+its section and how far into it it was, scaled to the section's new length, and a kept search's match in
+view stays: the same match of that section (the last, if it has fewer; one the other view lacks comes back with
 the next `M`). The Files tab keeps the cursor's line. The fuzz target `markdown` takes inputs as
 long as GitHub allows (64 KiB).
 

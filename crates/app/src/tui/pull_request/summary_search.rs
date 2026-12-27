@@ -97,12 +97,16 @@ impl PullRequestScreen {
 
     /// Where the kept search's match is in `cache`, laid out before `M`:
     /// its section, and how many matches of that section come before it.
-    /// With none in view, the one `M` couldn't show, if any.
+    /// Only a match in view counts: scrolled away from it, the reader's
+    /// place is where they are. With no match, the one `M` couldn't show,
+    /// if any.
     pub(super) fn match_place(&self, cache: &mut SummaryCache) -> Option<(usize, usize)> {
         let search = self.summary_search.as_ref()?;
         let needle = search.search.needle()?;
+        let top = self.scroll.min(self.max_scroll.get());
+        let in_view = top..top + self.summary_height.get();
         match search.current {
-            Some((width, row)) if width == cache.width() => {
+            Some((width, row)) if width == cache.width() && in_view.contains(&row) => {
                 let (section, _) = cache.place_of(row);
                 let start = cache.section(section).start;
                 let before = cache
@@ -112,7 +116,8 @@ impl PullRequestScreen {
                     .count();
                 Some((section, before))
             }
-            _ => search.lost,
+            Some(_) => None,
+            None => search.lost,
         }
     }
 
@@ -626,6 +631,31 @@ mod tests {
                 screen.contains(" 40 of 60 ") && screen.contains("seen in 20, second"),
                 "{screen}"
             );
+        }
+    }
+
+    #[test]
+    fn m_keeps_the_place_scrolled_to_past_a_kept_match() {
+        let mut app = conversation_with("seen");
+        key(&mut app, KeyCode::Char('/'));
+        type_text(&mut app, "seen in 5, first");
+        key(&mut app, KeyCode::Enter);
+        for _ in 0..120 {
+            key(&mut app, KeyCode::Char('j'));
+        }
+        // A line in view, far from the match: `seen in 24, second`.
+        let before = shown(&app);
+        let line = before
+            .lines()
+            .filter_map(|row| row.split("│ seen in ").nth(1))
+            .map(|rest| format!("seen in {}", rest.trim_end_matches([' ', '│'])))
+            .next()
+            .unwrap_or_else(|| panic!("{before}"));
+        assert!(!before.contains("│ seen in 5, first"), "{before}");
+        for _ in 0..2 {
+            key(&mut app, KeyCode::Char('M'));
+            let screen = shown(&app);
+            assert!(screen.contains(&line), "{line}: {screen}");
         }
     }
 
