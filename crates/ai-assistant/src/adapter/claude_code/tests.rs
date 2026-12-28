@@ -2,30 +2,15 @@
 //! was started and prints what a test tells it to.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-
-use tempfile::TempDir;
 
 use super::*;
-use crate::domain::{Prompt, PromptPolicy, ScratchFile};
+use crate::adapter::fake::{PATIENCE, SHORT, Script, collect, failure, prints, turn};
+use crate::domain::{PromptPolicy, ScratchFile};
 
-struct Fake {
-    dir: TempDir,
-}
+struct Fake(Script);
 
 const INIT: &str = r#"{"type":"system","subtype":"init","session_id":"s-1","tools":["Read","Grep","Glob"],"permissionMode":"dontAsk"}"#;
 const DONE: &str = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":2,"total_cost_usd":0.05,"result":"Fine."}"#;
-
-/// How long a test waits for what should take well under a second: room
-/// for a busy machine, such as every crate's tests at once or a loaded CI
-/// runner. Still short of the fakes' `sleep 30`, so a process revu didn't
-/// stop is still caught.
-const PATIENCE: Duration = Duration::from_secs(20);
-
-/// A time limit for the tests of it: short, but long enough for a fake to
-/// start and record its pid first. macOS checks a new program the first
-/// time it runs, which takes a good part of a second on a busy machine.
-const SHORT: Duration = Duration::from_secs(3);
 
 impl Fake {
     /// A fake whose `--help` lists `help`, and which, when run, records
@@ -36,38 +21,24 @@ impl Fake {
 
     /// A fake that runs `on_help` for `--help`, then as [`Fake::with_help`].
     fn answering_help(on_help: &str, body: &str) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().display();
-        let script = format!(
-            "#!/bin/sh\n\
-             case \"$1\" in\n\
-               --help) {on_help};;\n\
-               --version) echo '9.9.9 (Claude Code)'; exit 0;;\n\
-             esac\n\
-             echo $$ > {log}/pid\n\
-             printf '%s\\n' \"$@\" > {log}/args\n\
-             env > {log}/env\n\
-             pwd -P > {log}/cwd\n\
-             cat > {log}/stdin\n\
-             cat diff/0001.diff > {log}/diff 2>/dev/null\n\
-             find . -type f | sort > {log}/files\n\
-             {body}\n"
-        );
-        // Written here, but put in place by `cp`, so this process never has
-        // the program open for writing. Otherwise a child that another test
-        // forks while it is open holds a copy until that child execs, and
-        // running the program then fails with "Text file busy" (ETXTBSY).
-        let source = dir.path().join("claude.sh");
-        let program = dir.path().join("claude");
-        fs::write(&source, script).unwrap();
-        let copied = std::process::Command::new("cp")
-            .arg(&source)
-            .arg(&program)
-            .status()
-            .unwrap();
-        assert!(copied.success());
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-        Self { dir }
+        Self(Script::new("claude", |log| {
+            let log = log.display();
+            format!(
+                "#!/bin/sh\n\
+                 case \"$1\" in\n\
+                   --help) {on_help};;\n\
+                   --version) echo '9.9.9 (Claude Code)'; exit 0;;\n\
+                 esac\n\
+                 echo $$ > {log}/pid\n\
+                 printf '%s\\n' \"$@\" > {log}/args\n\
+                 env > {log}/env\n\
+                 pwd -P > {log}/cwd\n\
+                 cat > {log}/stdin\n\
+                 cat diff/0001.diff > {log}/diff 2>/dev/null\n\
+                 find . -type f | sort > {log}/files\n\
+                 {body}\n"
+            )
+        }))
     }
 
     fn new(body: &str) -> Self {
@@ -85,67 +56,15 @@ impl Fake {
             ("HOME".into(), home.into()),
             ("GITHUB_TOKEN".into(), "ghp_secret".into()),
         ];
-        ClaudeCode::new(self.dir.path().join("claude"), limits).with_env(env)
+        ClaudeCode::new(&self.0.program, limits).with_env(env)
     }
 
     fn log(&self, name: &str) -> String {
-        fs::read_to_string(self.dir.path().join(name)).unwrap_or_default()
+        self.0.log(name)
     }
 
-    /// Whether the fake's process is gone.
     fn is_gone(&self) -> bool {
-        let pid = self.log("pid");
-        let pid = pid.trim();
-        !pid.is_empty()
-            && !std::process::Command::new("kill")
-                .args(["-0", pid])
-                .stderr(Stdio::null())
-                .status()
-                .unwrap()
-                .success()
-    }
-}
-
-/// Print `lines` as the fake's output.
-fn prints(lines: &[&str]) -> String {
-    lines
-        .iter()
-        .map(|line| format!("echo '{line}'\n"))
-        .collect()
-}
-
-fn turn(resume: Option<&str>) -> AgentTurn {
-    AgentTurn {
-        prompt: Prompt {
-            system: "SYSTEM".into(),
-            user: "the prompt\nline 2".into(),
-            // A follow-up keeps the folder as it is.
-            files: if resume.is_some() {
-                None
-            } else {
-                Some(vec![ScratchFile {
-                    name: "diff/0001.diff".into(),
-                    content: "+big diff".into(),
-                }])
-            },
-        },
-        resume: resume.map(|id| SessionId::parse(id).unwrap()),
-    }
-}
-
-/// Every event of a turn.
-async fn collect(mut rx: mpsc::Receiver<AgentEvent>) -> Vec<AgentEvent> {
-    let mut all = Vec::new();
-    while let Ok(Some(event)) = timeout(PATIENCE, rx.recv()).await {
-        all.push(event);
-    }
-    all
-}
-
-fn failure(events: &[AgentEvent]) -> &str {
-    match events.last() {
-        Some(AgentEvent::Failed(why)) => why,
-        other => panic!("expected a failure, got {other:?}"),
+        self.0.is_gone()
     }
 }
 
@@ -643,7 +562,7 @@ async fn it_may_finish_saving_after_its_result() {
     let events = collect(fake.agent(Limits::default()).run(turn(None)).unwrap()).await;
     assert!(matches!(events.last(), Some(AgentEvent::Finished { .. })));
     assert!(
-        fake.dir.path().join("saved").exists(),
+        fake.0.dir.path().join("saved").exists(),
         "killed before it exited on its own"
     );
 }
