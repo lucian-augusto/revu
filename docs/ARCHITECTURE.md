@@ -349,8 +349,9 @@ no second, weaker setup.
     marked as possibly incomplete. It may stop short, or, when the base's side was cut above where the two
     met, list commits that aren't the PR's (a test shows both).
   - The log is read as git writes it, a field at a time: at most 256 bytes of an author's name and 64 KiB of a
-    message are kept, and the commit is marked as cut. git stores messages of any size, and a few hundred
-    kilobytes of objects can hold a gigabyte of them.
+    message are kept (counted again once made text, as each byte that isn't UTF-8 becomes three), and the commit
+    is marked as cut. The log stops there, marked as having more: git stores messages of any size, and a few
+    hundred kilobytes of objects can hold gigabytes of them, which reading on would mean reading.
   - Listing a commit's tree counts its folders against the limit, so a tree of nested folders and no file
     (a few kilobytes that unfold into billions of paths) stops at the limit at once.
   - No path longer than 4,096 bytes is read, and no more than one path's worth of git's output is held at a

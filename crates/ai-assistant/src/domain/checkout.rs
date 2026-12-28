@@ -84,6 +84,8 @@ pub struct CommitInfo {
     /// At most [`MAX_MESSAGE_BYTES`].
     pub message: String,
     /// The name or the message was longer, and only its start was kept.
+    /// The log stops at such a commit; when the name was cut, the date and
+    /// the message weren't read, and are empty.
     pub cut: bool,
 }
 
@@ -92,7 +94,9 @@ pub struct CommitInfo {
 pub struct Log {
     /// Newest first.
     pub commits: Vec<CommitInfo>,
-    /// There are more commits than were asked for.
+    /// There are more commits than were listed, or may be: more than were
+    /// asked for, or the log stopped at a commit whose name or message was
+    /// cut, since reading on would mean reading the rest of it.
     pub more: bool,
     /// The clone is shallow: its history stops where it was cut. The log
     /// may then stop short of the pull request's first commit or, when the

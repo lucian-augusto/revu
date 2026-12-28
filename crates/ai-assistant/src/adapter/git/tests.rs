@@ -601,36 +601,73 @@ fn a_damaged_commit_is_an_error_not_a_missing_one() {
     }
 }
 
+/// A commit after `parent` with `message`, by `name` if given.
+fn commit_with(repo: &Repo, parent: &str, name: Option<&str>, message: &[u8]) -> String {
+    let tree = repo.git(&["write-tree"]);
+    let name = name.map(|n| format!("user.name={n}"));
+    let mut args = Vec::new();
+    if let Some(name) = &name {
+        args.extend(["-c", name.as_str()]);
+    }
+    args.extend(["commit-tree", &tree, "-p", parent, "-F", "-"]);
+    repo.git_in(&repo.dir(), &args, message)
+}
+
 #[test]
-fn a_long_name_or_message_comes_back_cut() {
+fn a_long_message_comes_back_cut_and_the_log_stops_there() {
+    // Three 32 MiB messages: the newest is cut, and git isn't read on
+    // through the other two.
     let repo = Repo::new();
     let base = repo.commit(&[], None, "base");
-    let tree = repo.git(&["write-tree"]);
-    let name = format!("user.name={}", "n".repeat(1000));
-    let message = "m".repeat(4 << 20);
-    let long = repo.git_in(
-        &repo.dir(),
-        &["-c", &name, "commit-tree", &tree, "-p", &base, "-F", "-"],
-        message.as_bytes(),
-    );
-    // After it, a commit read whole: the long one's rest was skipped,
-    // not read as the next.
-    let head = repo.commit(&[], Some(&long), "after");
-    let log = repo.checkout().log(&sha(&base), &sha(&head), 10).unwrap();
+    let message = "m".repeat(32 << 20);
+    let mut head = base.clone();
+    for _ in 0..3 {
+        head = commit_with(&repo, &head, None, message.as_bytes());
+    }
+    let after = repo.commit(&[], Some(&head), "after");
+    let (base, after) = (sha(&base), sha(&after));
+    let checkout = repo.checkout();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(checkout.log(&base, &after, 10));
+    });
+    let log = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the log went on past the cut")
+        .unwrap();
+    assert!(log.more, "it stopped, so there may be more");
     assert_eq!(log.commits.len(), 2);
-    let (after, cut) = (&log.commits[0], &log.commits[1]);
+    let (first, cut) = (&log.commits[0], &log.commits[1]);
     assert_eq!(
-        (after.message.as_str(), after.author.as_str(), after.cut),
+        (first.message.as_str(), first.author.as_str(), first.cut),
         ("after", "Test", false)
     );
-    assert_eq!(cut.sha, sha(&long));
+    assert_eq!(cut.sha, sha(&head));
     assert!(cut.cut);
-    assert_eq!(cut.author, "n".repeat(MAX_NAME_BYTES));
+    assert_eq!(cut.author, "Test");
     assert_eq!(cut.message, "m".repeat(MAX_MESSAGE_BYTES));
 }
 
 #[test]
-fn a_field_is_never_held_past_its_limit() {
+fn a_long_name_comes_back_cut_and_the_log_stops_there() {
+    let repo = Repo::new();
+    let base = repo.commit(&[], None, "base");
+    let long = commit_with(&repo, &base, Some(&"n".repeat(1000)), b"named");
+    let log = repo.checkout().log(&sha(&base), &sha(&long), 10).unwrap();
+    assert!(log.more);
+    assert_eq!(log.commits.len(), 1);
+    let cut = &log.commits[0];
+    assert!(cut.cut);
+    assert_eq!(cut.author, "n".repeat(MAX_NAME_BYTES));
+    assert_eq!(
+        (cut.date.as_str(), cut.message.as_str()),
+        ("", ""),
+        "not read"
+    );
+}
+
+#[test]
+fn a_field_is_never_read_past_its_limit() {
     // 256 MiB of message, then the next field.
     let huge = io::Read::chain(
         io::Read::take(io::repeat(b'm'), 256 << 20),
@@ -648,25 +685,24 @@ fn a_field_is_never_held_past_its_limit() {
         "{} bytes held",
         field.capacity()
     );
-    assert_eq!(
-        next_field(&mut stdout, 1000, &mut field).unwrap(),
-        Field::Whole
-    );
-    assert_eq!(field, b"next");
-    assert_eq!(
-        next_field(&mut stdout, 1000, &mut field).unwrap(),
-        Field::End
-    );
+    // The rest is left unread.
+    let mut rest = [0; 4];
+    io::Read::read_exact(&mut stdout, &mut rest).unwrap();
+    assert_eq!(rest, *b"mmmm");
 
-    // Exactly the limit is whole; output that stops inside a field isn't.
-    let mut exact = io::BufReader::new(&b"abc\0abcd\0ab"[..]);
+    // Exactly the limit is whole, one more is cut; output that stops
+    // inside a field isn't either.
+    let mut exact = io::BufReader::new(&b"abc\0abcd\0"[..]);
     assert_eq!(next_field(&mut exact, 3, &mut field).unwrap(), Field::Whole);
+    assert_eq!(field, b"abc");
     assert_eq!(next_field(&mut exact, 3, &mut field).unwrap(), Field::Cut);
     assert_eq!(field, b"abc");
+    let mut unended = io::BufReader::new(&b"ab"[..]);
     assert_eq!(
-        next_field(&mut exact, 3, &mut field).unwrap(),
+        next_field(&mut unended, 3, &mut field).unwrap(),
         Field::Unended
     );
+    assert_eq!(next_field(&mut unended, 3, &mut field).unwrap(), Field::End);
 }
 
 #[test]
@@ -674,13 +710,24 @@ fn a_log_that_isnt_four_fields_a_commit_isnt_read() {
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let read = |out: &[u8]| read_log(&mut io::BufReader::new(out)).unwrap();
     let commit = format!("{sha}\0Ann\02026-01-01T00:00:00Z\0Fix it\n\0");
-    let commits = read(commit.as_bytes()).unwrap();
-    assert_eq!(commits.len(), 1);
+    let listed = read(commit.as_bytes()).unwrap();
+    assert!(!listed.stopped);
+    assert_eq!(listed.commits.len(), 1);
     assert_eq!(
-        (commits[0].author.as_str(), commits[0].message.as_str()),
-        ("Ann", "Fix it")
+        (
+            listed.commits[0].author.as_str(),
+            listed.commits[0].date.as_str(),
+            listed.commits[0].message.as_str()
+        ),
+        ("Ann", "2026-01-01T00:00:00Z", "Fix it")
     );
-    assert_eq!(read(b""), Some(Vec::new()));
+    assert_eq!(
+        read(b""),
+        Some(LogRead {
+            commits: Vec::new(),
+            stopped: false
+        })
+    );
     // git writes the hash and the date: either one odd is no log of git's.
     let long_date = format!("{sha}\0Ann\0{}\0Fix it\0", "9".repeat(200));
     for odd in [
@@ -691,6 +738,28 @@ fn a_log_that_isnt_four_fields_a_commit_isnt_read() {
     ] {
         assert_eq!(read(odd.as_bytes()), None, "{odd:?}");
     }
+    // A cut message ends the listing, whatever follows.
+    let long = format!(
+        "{sha}\0Ann\0date\0{}\0{commit}",
+        "m".repeat(MAX_MESSAGE_BYTES + 1)
+    );
+    let listed = read(long.as_bytes()).unwrap();
+    assert!(listed.stopped);
+    assert_eq!(listed.commits.len(), 1);
+    assert!(listed.commits[0].cut);
+}
+
+#[test]
+fn text_is_cut_to_its_limit_once_made() {
+    let mut cut = false;
+    // Every byte that isn't UTF-8 becomes three: 300 of them make 900.
+    let made = text(&[0xff; 300], false, MAX_NAME_BYTES, &mut cut);
+    assert!(cut);
+    assert!(made.len() <= MAX_NAME_BYTES, "{} bytes", made.len());
+    assert_eq!(made, "\u{fffd}".repeat(MAX_NAME_BYTES / 3));
+    let mut cut = false;
+    assert_eq!(text(b"Ann", false, MAX_NAME_BYTES, &mut cut), "Ann");
+    assert!(!cut);
 }
 
 #[test]
@@ -871,6 +940,15 @@ fn a_partial_clone_isnt_filled_from_the_network() {
         panic!("the file was fetched")
     });
     assert_eq!(read, Err(CheckoutError::MissingObjects(commit)));
+    // A commit it lacks: git tries to fetch it too, and is refused. It's
+    // still just not there.
+    let absent = sha("0123456789abcdef0123456789abcdef01234567");
+    assert_eq!(old.has_commit(&absent), Ok(false));
+    assert_eq!(
+        old.tree(&absent, 10),
+        Err(CheckoutError::MissingCommit(absent.clone()))
+    );
+    assert_eq!(checkout.has_commit(&absent), Ok(false));
 
     // Still missing: nothing was fetched.
     let mut check = Command::new("git");

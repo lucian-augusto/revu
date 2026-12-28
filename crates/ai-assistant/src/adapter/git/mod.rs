@@ -316,7 +316,9 @@ impl Checkout for GitCheckout {
         let mut stdout = BufReader::new(child.stdout.take().expect("piped"));
         let read = read_log(&mut stdout);
         drop(stdout);
-        if !matches!(read, Ok(Some(_))) {
+        // Stopped at a cut commit, or the output is odd: what git would
+        // write next isn't wanted.
+        if !matches!(read, Ok(Some(LogRead { stopped: false, .. }))) {
             let _ = child.kill();
         }
         let output = child
@@ -324,14 +326,19 @@ impl Checkout for GitCheckout {
             .map_err(|e| CheckoutError::Run(e.to_string()))?;
         // git stopped: what it said, if anything, tells why.
         let failed = !output.status.success() && !message(&output.stderr).is_empty();
-        let mut commits = match read {
+        let (mut commits, stopped) = match read {
+            // revu stopped git: how it ended says nothing.
+            Ok(Some(LogRead {
+                commits,
+                stopped: true,
+            })) => (commits, true),
             _ if failed => return Err(CheckoutError::Git(said(&output.stderr))),
-            Ok(Some(commits)) if output.status.success() => commits,
+            Ok(Some(listed)) if output.status.success() => (listed.commits, false),
             Ok(Some(_)) => return Err(CheckoutError::Git(said(&output.stderr))),
             Ok(None) => return Err(CheckoutError::Git("its log couldn't be read.".into())),
             Err(e) => return Err(CheckoutError::Run(e.to_string())),
         };
-        let more = commits.len() > max;
+        let more = stopped || commits.len() > max;
         commits.truncate(max);
         Ok(Log {
             commits,
@@ -508,7 +515,8 @@ fn read_batch(
 #[derive(Debug, PartialEq, Eq)]
 enum Field {
     Whole,
-    /// Longer than asked for: its start was kept, the rest skipped.
+    /// Longer than asked for: its start was kept, and the output was left
+    /// inside the field.
     Cut,
     /// The output is over.
     End,
@@ -517,49 +525,47 @@ enum Field {
 }
 
 /// The next NUL-ended field into `field`, its NUL taken off: at most `cap`
-/// bytes of it are kept, and no more than that is held at a time.
+/// bytes of it are read.
 fn next_field(stdout: &mut impl BufRead, cap: usize, field: &mut Vec<u8>) -> io::Result<Field> {
     field.clear();
     stdout.take(cap as u64 + 1).read_until(0, field)?;
-    if field.is_empty() {
-        return Ok(Field::End);
-    }
-    if field.last() == Some(&0) {
+    Ok(if field.is_empty() {
+        Field::End
+    } else if field.last() == Some(&0) {
         field.pop();
-        return Ok(Field::Whole);
-    }
-    if field.len() <= cap {
-        return Ok(Field::Unended);
-    }
-    field.truncate(cap);
-    loop {
-        let buffer = stdout.fill_buf()?;
-        if buffer.is_empty() {
-            return Ok(Field::Unended);
-        }
-        match buffer.iter().position(|&b| b == 0) {
-            Some(nul) => {
-                stdout.consume(nul + 1);
-                return Ok(Field::Cut);
-            }
-            None => {
-                let skipped = buffer.len();
-                stdout.consume(skipped);
-            }
-        }
-    }
+        Field::Whole
+    } else if field.len() > cap {
+        field.truncate(cap);
+        Field::Cut
+    } else {
+        Field::Unended
+    })
+}
+
+/// The commits [`read_log`] read.
+#[derive(Debug, PartialEq, Eq)]
+struct LogRead {
+    commits: Vec<CommitInfo>,
+    /// It stopped at a commit whose name or message was cut: reading on
+    /// would mean reading the rest of it, which can be a gigabyte.
+    stopped: bool,
 }
 
 /// `log -z`'s commits: four fields each, every one ended by a NUL. `None`
 /// if they aren't that.
-fn read_log(stdout: &mut impl BufRead) -> io::Result<Option<Vec<CommitInfo>>> {
+fn read_log(stdout: &mut impl BufRead) -> io::Result<Option<LogRead>> {
     // A hash and a date: git writes them, short.
     const SHORT: usize = 128;
     let mut commits = Vec::new();
     let mut field = Vec::new();
     loop {
         match next_field(stdout, SHORT, &mut field)? {
-            Field::End => return Ok(Some(commits)),
+            Field::End => {
+                return Ok(Some(LogRead {
+                    commits,
+                    stopped: false,
+                }));
+            }
             Field::Whole => {}
             Field::Cut | Field::Unended => return Ok(None),
         }
@@ -569,36 +575,68 @@ fn read_log(stdout: &mut impl BufRead) -> io::Result<Option<Vec<CommitInfo>>> {
         else {
             return Ok(None);
         };
-        let mut cut = false;
-        let mut text = |cap: usize, short: bool| -> io::Result<Option<String>> {
-            Ok(match next_field(stdout, cap, &mut field)? {
-                Field::Whole => Some(lossy(&field, false)),
-                Field::Cut if !short => {
-                    cut = true;
-                    Some(lossy(&field, true))
-                }
-                _ => None,
-            })
-        };
-        let (Some(author), Some(date), Some(message)) = (
-            text(MAX_NAME_BYTES, false)?,
-            text(SHORT, true)?,
-            text(MAX_MESSAGE_BYTES, false)?,
-        ) else {
-            return Ok(None);
-        };
-        commits.push(CommitInfo {
+        let mut commit = CommitInfo {
             sha,
-            author,
-            date,
-            message: message.trim_end().to_owned(),
-            cut,
-        });
+            author: String::new(),
+            date: String::new(),
+            message: String::new(),
+            cut: false,
+        };
+        // The name: if cut, the rest is unread, and so are the date and
+        // the message.
+        match next_field(stdout, MAX_NAME_BYTES, &mut field)? {
+            Field::Whole => commit.author = text(&field, false, MAX_NAME_BYTES, &mut commit.cut),
+            Field::Cut => {
+                commit.author = text(&field, true, MAX_NAME_BYTES, &mut commit.cut);
+                commits.push(commit);
+                return Ok(Some(LogRead {
+                    commits,
+                    stopped: true,
+                }));
+            }
+            Field::End | Field::Unended => return Ok(None),
+        }
+        match next_field(stdout, SHORT, &mut field)? {
+            Field::Whole => commit.date = String::from_utf8_lossy(&field).into_owned(),
+            _ => return Ok(None),
+        }
+        let cut = match next_field(stdout, MAX_MESSAGE_BYTES, &mut field)? {
+            Field::Whole => false,
+            Field::Cut => true,
+            Field::End | Field::Unended => return Ok(None),
+        };
+        let message = text(&field, cut, MAX_MESSAGE_BYTES, &mut commit.cut);
+        commit.message = message.trim_end().to_owned();
+        commits.push(commit);
+        if cut {
+            return Ok(Some(LogRead {
+                commits,
+                stopped: true,
+            }));
+        }
     }
 }
 
-/// `bytes` as text. A field `cut` short may end inside a character: that
-/// part is dropped, rather than shown as one that isn't there.
+/// A field's bytes as text, in at most `cap` bytes; `cut` is set if any
+/// was left out. Each byte that isn't UTF-8 becomes a 3-byte U+FFFD, so
+/// the text is cut again once made. A field `read_cut` short may end
+/// inside a character: that part is dropped, rather than shown as one
+/// that isn't there.
+fn text(bytes: &[u8], read_cut: bool, cap: usize, cut: &mut bool) -> String {
+    let mut text = lossy(bytes, read_cut);
+    if text.len() > cap {
+        let mut end = cap;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        *cut = true;
+    }
+    *cut |= read_cut;
+    text
+}
+
+/// `bytes` as text: see [`text`].
 fn lossy(bytes: &[u8], cut: bool) -> String {
     let bytes = match std::str::from_utf8(bytes) {
         Err(e) if cut && e.error_len().is_none() => &bytes[..e.valid_up_to()],
@@ -608,9 +646,10 @@ fn lossy(bytes: &[u8], cut: bool) -> String {
 }
 
 /// Whether `cat-file -e <object>` failed only because `object` isn't
-/// there or isn't a commit: git printed that and nothing else. A damaged
-/// or unreadable commit adds a line of its own (empty, hash mismatch,
-/// can't open, corrupt): it's there, and fetching wouldn't help.
+/// there or isn't a commit: git said so, and nothing else but what comes
+/// with it. A damaged or unreadable commit adds a line of its own (empty,
+/// hash mismatch, can't open, corrupt): it's there, and fetching wouldn't
+/// help.
 fn absent(stderr: &[u8], object: &str) -> bool {
     let not_valid = format!("fatal: Not a valid object name {object}");
     let not_commit =
@@ -619,11 +658,23 @@ fn absent(stderr: &[u8], object: &str) -> bool {
     for line in String::from_utf8_lossy(stderr).lines().map(str::trim_end) {
         if line == not_valid {
             said_so = true;
-        } else if !line.is_empty() && !line.starts_with(&not_commit) {
+        } else if !(line.is_empty() || line.starts_with(&not_commit) || refused_fetch(line)) {
             return false;
         }
     }
     said_so
+}
+
+/// A line git prints in a partial clone when it would fetch what it lacks
+/// and may not: the lazy fetch turned off (git 2.39, from a reviewer's
+/// run), the transport refused (seen), or the fetch failing for it.
+fn refused_fetch(line: &str) -> bool {
+    line.starts_with("warning: lazy fetching disabled")
+        || (line.starts_with("fatal: transport '") && line.ends_with("' not allowed"))
+        || line
+            .strip_prefix("fatal: could not fetch ")
+            .and_then(|rest| rest.strip_suffix(" from promisor remote"))
+            .is_some_and(|id| ObjectId::new(id).is_some())
 }
 
 /// git failed: what it said, or that `commit`'s objects are missing.
