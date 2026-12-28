@@ -3,6 +3,9 @@
 //! it is (`process`, `project_files`, `workdir`).
 
 pub mod claude_code;
+// Until it runs, nothing uses it but its tests.
+#[allow(dead_code)]
+mod devin;
 #[cfg(all(test, unix))]
 mod fake;
 pub mod git;

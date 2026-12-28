@@ -144,7 +144,7 @@ Claude asks the owner first.
   - [x] what any agent's program takes, out of Claude Code's adapter: the session folders, then starting a
         program and following it
   - [x] spending in the unit each agent reports: dollars, or ACUs
-  - [ ] how `devin` is started: its settings, environment and folders
+  - [x] how `devin` is started: its settings, environment and folders
   - [ ] the conversation with it: opening it read-only, and only if no plugin adds hooks or servers; what it
         may read, its cap
   - [ ] running it, and telling the reviewer if its login stops being a link
