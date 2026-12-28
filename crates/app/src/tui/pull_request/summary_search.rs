@@ -109,12 +109,16 @@ impl PullRequestScreen {
     /// Where the kept search's match is in `cache`, laid out before `M`.
     /// The view follows it only if it's in view: scrolled away from it, the
     /// reader's place is where they are. With no match, the one `M`
-    /// couldn't show, if any.
-    pub(super) fn match_place(&self, cache: &mut SummaryCache) -> Option<MatchPlace> {
-        let search = self.summary_search.as_ref()?;
+    /// couldn't show, if any. A match laid out for another width is
+    /// dropped: its row says nothing about either view's rows now (#142).
+    pub(super) fn match_place(&mut self, cache: &mut SummaryCache) -> Option<MatchPlace> {
+        let scroll = self.scroll;
+        let max = self.max_scroll.get();
+        let height = self.summary_height.get();
+        let search = self.summary_search.as_mut()?;
         let needle = search.search.needle()?;
-        let top = self.scroll.min(self.max_scroll.get());
-        let in_view = top..top + self.summary_height.get();
+        let top = scroll.min(max);
+        let in_view = top..top + height;
         match search.current {
             Some((width, row)) if width == cache.width() => {
                 let (section, _) = cache.place_of(row);
@@ -130,10 +134,13 @@ impl PullRequestScreen {
                     follow: in_view.contains(&row),
                 })
             }
-            // Laid out for another width: the row says nothing here.
-            Some(_) => None,
+            Some(_) => {
+                search.current = None;
+                search.lost = None;
+                None
+            }
             None => search.lost.map(|(place, shown)| MatchPlace {
-                follow: place.follow && shown == self.scroll,
+                follow: place.follow && shown == scroll,
                 ..place
             }),
         }
@@ -809,6 +816,29 @@ mod tests {
                 "{middle}: {screen}"
             );
         }
+    }
+
+    /// #142: a match found at one width says nothing about the rows of
+    /// the other view at that width, after `M` at another.
+    #[test]
+    fn m_at_another_width_drops_the_kept_match() {
+        let mut app = conversation_with("seen");
+        key(&mut app, KeyCode::Char('/'));
+        type_text(&mut app, "seen");
+        key(&mut app, KeyCode::Enter);
+        for _ in 1..10 {
+            key(&mut app, KeyCode::Char('n'));
+        }
+        assert!(shown(&app).contains(" 10 of 60 "), "{}", shown(&app));
+        let mut narrow = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        narrow.draw(|frame| view::draw(frame, &app)).unwrap();
+        press(&mut app, KeyCode::Char('M'));
+        narrow.draw(|frame| view::draw(frame, &app)).unwrap();
+        // Back at the first width, no row of the other view passes for it.
+        let screen = shown(&app);
+        assert!(screen.contains(" 60 found "), "{screen}");
+        let search = pr_screen(&mut app).summary_search.as_ref().unwrap();
+        assert!(search.current.is_none() && search.lost.is_none());
     }
 
     #[test]

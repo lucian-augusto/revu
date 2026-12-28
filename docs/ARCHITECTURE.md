@@ -437,7 +437,8 @@ CommonMark) cleaned, its tabs four spaces, behind the gutter, and the panel says
 place is kept. Both views have the same lines of revu's own (headers), so on the Summary the top row keeps
 its section and how far into it it was, scaled to the section's new length, and a kept search's match is
 carried over: the same match of that section (the last, if it has fewer; one the other view lacks comes
-back with the next `M`). The view moves to it only if it was in view and nothing scrolled since. The Files tab keeps the cursor's line. The fuzz target `markdown` takes inputs as
+back with the next `M`). The view moves to it only if it was in view and nothing scrolled since. A match found at another width
+is dropped, as a resize drops it. The Files tab keeps the cursor's line. The fuzz target `markdown` takes inputs as
 long as GitHub allows (64 KiB).
 
 ### Where the code lives
