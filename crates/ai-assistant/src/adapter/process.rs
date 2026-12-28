@@ -1,21 +1,57 @@
 //! What running an agent's program on this machine takes, whichever agent
-//! it is: an environment of only what it needs, and the check that it has
-//! the options the lock-down relies on.
+//! it is: an environment of only what it needs, the check that it has the
+//! options the lock-down relies on, a turn's limits, and following it until
+//! its turn ends, after which it is gone.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::OnceCell;
-use tokio::time::timeout;
+use tokio::sync::{OnceCell, mpsc};
+use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::domain::AssistError;
+use super::workdir::SessionDir;
+use crate::domain::{AgentEvent, AssistError};
 
+/// How far one turn may go.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limits {
+    /// Passed to `claude` as `--max-budget-usd`.
+    pub max_budget_usd: f64,
+    /// From start to finish; then revu stops it.
+    pub time: Duration,
+    /// Tool uses (each file read or search); past it revu stops it.
+    pub tool_uses: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_budget_usd: 2.0,
+            time: Duration::from_secs(15 * 60),
+            tool_uses: 100,
+        }
+    }
+}
+
+/// The longest line of output read, in bytes.
+const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+/// How much of a program's error output is kept to explain a failure.
+const STDERR_TAIL_BYTES: usize = 2_000;
 /// How long a program may take to print its help.
 const CHECK_TIME: Duration = Duration::from_secs(30);
+/// How long a program may take to exit after its result (it may still be
+/// saving the session a follow-up resumes) before it is killed.
+const EXIT_GRACE: Duration = Duration::from_secs(5);
+/// How long the end of its error output is waited for once it has
+/// stopped: something it started may hold the stream open.
+const STDERR_WAIT: Duration = Duration::from_secs(1);
+
 /// Usual places of secrets in the home folder, denied to every agent by
 /// name, though its lock-down already keeps reads in its own folder.
 pub const SECRETS: [&str; 8] = [
@@ -28,6 +64,35 @@ pub const SECRETS: [&str; 8] = [
     ".netrc",
     ".git-credentials",
 ];
+
+/// How a turn ended.
+#[derive(Debug, PartialEq)]
+pub enum Stop {
+    /// The reviewer cancelled: nobody is listening.
+    Cancelled,
+    /// revu ended it: the program is killed at once, then this is said.
+    Ended(AgentEvent),
+    /// The program finished: its last event, sent once the process is gone,
+    /// so a follow-up can't start while it still runs.
+    Finished(AgentEvent),
+}
+
+impl Stop {
+    /// Kill the program, then explain this.
+    pub fn failed(why: impl Into<String>) -> Self {
+        Self::Ended(AgentEvent::Failed(why.into()))
+    }
+
+    /// Say the turn's last word, now that its program is gone. Its folder
+    /// is let go first, so a closed session is removed by the time the
+    /// caller hears the end.
+    pub async fn say(self, dir: Arc<SessionDir>, tx: &mpsc::Sender<AgentEvent>) {
+        drop(dir);
+        if let Self::Ended(event) | Self::Finished(event) = self {
+            let _ = tx.send(event).await;
+        }
+    }
+}
 
 pub type Env = Vec<(OsString, OsString)>;
 
@@ -213,10 +278,123 @@ impl Program {
             ))),
         }
     }
+
+    /// Follow a running program while `read` reads its output, until that
+    /// says how the turn ended (`None`: the output did, without saying).
+    /// The time limit and cancelling cover the whole turn, waits included;
+    /// the process is killed however it ends.
+    pub async fn follow(
+        &self,
+        mut child: Child,
+        time: Duration,
+        tx: &mpsc::Sender<AgentEvent>,
+        read: impl Future<Output = Option<Stop>>,
+    ) -> Stop {
+        let deadline = Instant::now() + time;
+        let stop = tokio::select! {
+            stop = self.watch(&mut child, read) => stop,
+            () = tx.closed() => Stop::Cancelled,
+            () = sleep_until(deadline) => {
+                let minutes = time.as_secs().div_ceil(60).max(1);
+                let s = if minutes == 1 { "" } else { "s" };
+                Stop::failed(format!("revu stopped it: it took longer than {minutes} minute{s}."))
+            }
+        };
+        stop_child(&mut child).await;
+        stop
+    }
+
+    /// Follow a running program until its turn ends.
+    async fn watch(&self, child: &mut Child, read: impl Future<Output = Option<Stop>>) -> Stop {
+        let stderr = child.stderr.take().map(|stderr| tokio::spawn(tail(stderr)));
+        let ended = read.await;
+        match ended {
+            Some(Stop::Finished(event)) => {
+                // Let it exit on its own first: it may still be saving.
+                let _ = timeout(EXIT_GRACE, child.wait()).await;
+                Stop::Finished(event)
+            }
+            Some(stop) => stop,
+            // The output ended without a result: say what the program said.
+            None => {
+                let status = timeout(Duration::from_secs(5), child.wait()).await;
+                stop_child(child).await;
+                let tail = match stderr {
+                    Some(task) => match timeout(STDERR_WAIT, task).await {
+                        Ok(Ok(tail)) => tail,
+                        _ => String::new(),
+                    },
+                    None => String::new(),
+                };
+                let status = match status {
+                    Ok(Ok(status)) => format!(" ({status})"),
+                    _ => String::new(),
+                };
+                let said = if tail.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", tail.trim())
+                };
+                Stop::failed(format!(
+                    "{} stopped without finishing{status}{said}",
+                    self.name()
+                ))
+            }
+        }
+    }
+}
+
+/// Kill the child if it still runs, and wait for it.
+async fn stop_child(child: &mut Child) {
+    if let Ok(None) = child.try_wait() {
+        let _ = child.kill().await;
+    }
+}
+
+/// The next line, without its newline; `None` at the end. A line longer
+/// than [`MAX_LINE_BYTES`] is an error, so output can't grow without end.
+pub async fn next_line(reader: &mut (impl AsyncBufRead + Unpin)) -> io::Result<Option<Vec<u8>>> {
+    let mut line = Vec::new();
+    loop {
+        let buf = reader.fill_buf().await?;
+        if buf.is_empty() {
+            return Ok((!line.is_empty()).then_some(line));
+        }
+        let (taken, done) = match buf.iter().position(|&b| b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (buf.len(), false),
+        };
+        line.extend_from_slice(&buf[..taken - usize::from(done)]);
+        reader.consume(taken);
+        if line.len() > MAX_LINE_BYTES {
+            return Err(io::Error::other("a line of output is too long"));
+        }
+        if done {
+            return Ok(Some(line));
+        }
+    }
+}
+
+/// The last [`STDERR_TAIL_BYTES`] of a stream, as text.
+async fn tail(mut stream: impl tokio::io::AsyncRead + Unpin) -> String {
+    let mut kept = Vec::new();
+    let mut buf = [0; 4096];
+    while let Ok(n) = stream.read(&mut buf).await {
+        if n == 0 {
+            break;
+        }
+        kept.extend_from_slice(&buf[..n]);
+        if kept.len() > STDERR_TAIL_BYTES {
+            kept.drain(..kept.len() - STDERR_TAIL_BYTES);
+        }
+    }
+    String::from_utf8_lossy(&kept).into_owned()
 }
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::BufReader;
+
     use super::*;
 
     #[test]
@@ -227,5 +405,32 @@ mod tests {
         assert_eq!(same_name("ComSpec", OsStr::new("COMSPEC")), cfg!(windows));
         assert!(same_name("PATH", OsStr::new("PATH")));
         assert!(!same_name("PATH", OsStr::new("PATHS")));
+    }
+
+    #[tokio::test]
+    async fn lines_are_read_whole_and_bounded() {
+        let mut reader = BufReader::with_capacity(4, "ab\ncdefgh\nlast".as_bytes());
+        assert_eq!(next_line(&mut reader).await.unwrap(), Some(b"ab".to_vec()));
+        assert_eq!(
+            next_line(&mut reader).await.unwrap(),
+            Some(b"cdefgh".to_vec())
+        );
+        assert_eq!(
+            next_line(&mut reader).await.unwrap(),
+            Some(b"last".to_vec())
+        );
+        assert_eq!(next_line(&mut reader).await.unwrap(), None);
+
+        let long = vec![b'x'; MAX_LINE_BYTES + 10];
+        let mut reader = BufReader::new(long.as_slice());
+        assert!(next_line(&mut reader).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn only_the_end_of_stderr_is_kept() {
+        let text = format!("{}END", "x".repeat(10_000));
+        let kept = tail(text.as_bytes()).await;
+        assert_eq!(kept.len(), STDERR_TAIL_BYTES);
+        assert!(kept.ends_with("END"));
     }
 }

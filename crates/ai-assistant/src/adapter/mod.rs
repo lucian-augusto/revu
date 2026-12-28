@@ -6,3 +6,5 @@ pub mod claude_code;
 pub mod git;
 mod process;
 mod workdir;
+
+pub use process::Limits;

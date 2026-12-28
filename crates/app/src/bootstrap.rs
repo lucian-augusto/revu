@@ -7,7 +7,8 @@ use std::time::Instant;
 use anyhow::Context;
 
 use crate::config::{Assistant, Config, CostCap};
-use revu_ai_assistant::adapter::claude_code::{ClaudeCode, Limits};
+use revu_ai_assistant::adapter::Limits;
+use revu_ai_assistant::adapter::claude_code::ClaudeCode;
 use revu_ai_assistant::application::AssistantService;
 use revu_ai_assistant::port::inbound::AssistReview;
 use revu_github::{ChainTokenSource, GithubClient};
