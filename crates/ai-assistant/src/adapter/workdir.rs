@@ -1,23 +1,26 @@
-//! The agent's working directory: a fresh folder only the user can open,
-//! holding only the files revu wrote. Under `--restricted` the agent's
-//! file tools can't leave it.
+//! The agents' working directories: a fresh folder only the user can open,
+//! holding only the files revu wrote, which each adapter's lock-down keeps
+//! its agent's file tools in.
 //!
-//! A session keeps its folder, since `claude --resume` looks for the
+//! A session keeps its folder, since a follow-up continues the
 //! conversation there. When the session is done with it, the folder goes,
-//! and so does Claude Code's copy of the conversation, which holds the pull
+//! and so does the agent's copy of the conversation, which holds the pull
 //! request's text: [`SessionDir`].
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
+use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::domain::ScratchFile;
+use crate::domain::{AgentTurn, AssistError, ScratchFile, SessionId};
 
 /// A new, empty, private folder, removed when dropped.
-pub fn create() -> io::Result<TempDir> {
+fn create() -> io::Result<TempDir> {
     let mut builder = tempfile::Builder::new();
     builder.prefix("revu-assistant-");
     #[cfg(unix)]
@@ -28,10 +31,12 @@ pub fn create() -> io::Result<TempDir> {
     builder.tempdir()
 }
 
-/// A session's working directory. When the last turn holding it lets go,
-/// the folder is removed, and so is the folder where Claude Code saved the
-/// conversation. Claude Code names that one after the working directory's
-/// path, each character but an ASCII letter or digit turned into `-`, under
+/// A session's folder. When the last turn holding it lets go, it is
+/// removed.
+///
+/// Claude Code saves the conversation somewhere else, in a folder that goes
+/// too. It names that one after the working directory's path, each
+/// character but an ASCII letter or digit turned into `-`, under
 /// `projects/` in its config folder; the working directory is new, so that
 /// folder holds this session alone. Which path is the system's: macOS
 /// reports the real one (`/private/var/…` for `/var/…`), while Windows may
@@ -65,11 +70,11 @@ impl SessionDir {
         self.dir.path()
     }
 
-    pub fn close(&self) {
+    fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
     }
 
-    pub fn is_closed(&self) -> bool {
+    fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
     }
 }
@@ -84,6 +89,62 @@ impl Drop for SessionDir {
             if fs::symlink_metadata(saved).is_ok_and(|meta| meta.is_dir()) {
                 let _ = fs::remove_dir_all(saved);
             }
+        }
+    }
+}
+
+/// Each session's folder: a follow-up runs where its session began.
+/// Removing a session lets its folder go once no turn holds it.
+#[derive(Debug, Default)]
+pub struct Sessions(Mutex<HashMap<String, Arc<SessionDir>>>);
+
+impl Sessions {
+    /// The folder `turn` runs in, holding its files: its session's, or for
+    /// a new session one from `create`.
+    pub fn open(
+        &self,
+        turn: &AgentTurn,
+        create: impl FnOnce() -> io::Result<SessionDir>,
+    ) -> Result<Arc<SessionDir>, AssistError> {
+        let dir = match &turn.resume {
+            Some(id) => self
+                .0
+                .lock()
+                .expect("not poisoned")
+                .get(id.as_str())
+                .cloned()
+                .ok_or_else(|| {
+                    AssistError::Start("that conversation is gone: start a new one.".into())
+                })?,
+            None => Arc::new(
+                create().map_err(|e| AssistError::Start(format!("no working folder: {e}")))?,
+            ),
+        };
+        if let Some(files) = &turn.prompt.files {
+            replace(dir.path(), files)
+                .map_err(|e| AssistError::Start(format!("couldn't write the diffs: {e}")))?;
+        }
+        Ok(dir)
+    }
+
+    /// The agent reported that session `id` runs in `dir`. One id per
+    /// folder, the latest: should a resumed session come back under a new
+    /// id, closing that one frees it. A session closed while this turn ran
+    /// stays closed: its folder goes when the turn ends.
+    pub fn started(&self, id: &SessionId, dir: &Arc<SessionDir>) {
+        let mut sessions = self.0.lock().expect("not poisoned");
+        sessions.retain(|_, held| !Arc::ptr_eq(held, dir));
+        if !dir.is_closed() {
+            sessions.insert(id.as_str().to_owned(), Arc::clone(dir));
+        }
+    }
+
+    pub fn close(&self, session: &SessionId) {
+        // Marked under the lock, so a turn's start report can't list it
+        // again in between.
+        let mut sessions = self.0.lock().expect("not poisoned");
+        if let Some(dir) = sessions.remove(session.as_str()) {
+            dir.close();
         }
     }
 }
@@ -111,7 +172,7 @@ fn saved_in(config: &Path, dir: &Path) -> Vec<PathBuf> {
 
 /// Make `dir` hold exactly `files`: what an earlier turn wrote goes first,
 /// so a new look at the pull request can't find an old diff.
-pub fn replace(dir: &Path, files: &[ScratchFile]) -> io::Result<()> {
+fn replace(dir: &Path, files: &[ScratchFile]) -> io::Result<()> {
     check_names(files)?;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -160,6 +221,39 @@ fn is_plain(name: &str) -> bool {
         && Path::new(name)
             .components()
             .all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// The longest tool detail kept, in characters.
+pub const MAX_DETAIL_CHARS: usize = 200;
+
+/// What a tool was used on, for the transcript, from what it was given: the
+/// file or the pattern, with the working directory left out of paths.
+pub fn detail(input: &Value, work: &Path) -> String {
+    let field = |key: &str| input.get(key).and_then(Value::as_str);
+    let path = |p: &str| {
+        let shown = [work.to_path_buf(), work.canonicalize().unwrap_or_default()]
+            .iter()
+            .find_map(|dir| Path::new(p).strip_prefix(dir).ok())
+            .map(|rel| rel.display().to_string())
+            .unwrap_or_else(|| p.to_owned());
+        if shown.is_empty() {
+            ".".to_owned()
+        } else {
+            shown
+        }
+    };
+    let detail = match (field("file_path"), field("pattern"), field("path")) {
+        (Some(file), _, _) => path(file),
+        (None, Some(pattern), Some(dir)) => format!("{pattern} in {}", path(dir)),
+        (None, Some(pattern), None) => pattern.to_owned(),
+        _ => String::new(),
+    };
+    if detail.chars().count() > MAX_DETAIL_CHARS {
+        let cut: String = detail.chars().take(MAX_DETAIL_CHARS).collect();
+        format!("{cut}…")
+    } else {
+        detail
+    }
 }
 
 #[cfg(test)]

@@ -7,6 +7,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::adapter::workdir::detail;
+
 /// What one line says, as far as revu cares.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Line {
@@ -34,9 +36,6 @@ pub enum Line {
         message: Option<String>,
     },
 }
-
-/// The longest tool detail kept, in characters.
-const MAX_DETAIL_CHARS: usize = 200;
 
 /// What a line says. A line that isn't JSON, or says nothing revu uses
 /// (tool results, system notes), gives nothing.
@@ -92,42 +91,10 @@ pub fn parse(line: &str, workdir: &Path) -> Vec<Line> {
     }
 }
 
-/// What a tool was used on, for the transcript: the file or the pattern,
-/// with the working directory left out of paths.
-fn detail(input: &Value, workdir: &Path) -> String {
-    let field = |key: &str| input.get(key).and_then(Value::as_str);
-    let path = |p: &str| {
-        let shown = [
-            workdir.to_path_buf(),
-            workdir.canonicalize().unwrap_or_default(),
-        ]
-        .iter()
-        .find_map(|dir| Path::new(p).strip_prefix(dir).ok())
-        .map(|rel| rel.display().to_string())
-        .unwrap_or_else(|| p.to_owned());
-        if shown.is_empty() {
-            ".".to_owned()
-        } else {
-            shown
-        }
-    };
-    let detail = match (field("file_path"), field("pattern"), field("path")) {
-        (Some(file), _, _) => path(file),
-        (None, Some(pattern), Some(dir)) => format!("{pattern} in {}", path(dir)),
-        (None, Some(pattern), None) => pattern.to_owned(),
-        _ => String::new(),
-    };
-    if detail.chars().count() > MAX_DETAIL_CHARS {
-        let cut: String = detail.chars().take(MAX_DETAIL_CHARS).collect();
-        format!("{cut}…")
-    } else {
-        detail
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapter::workdir::MAX_DETAIL_CHARS;
 
     const DIR: &str = "/work/revu-x";
 
