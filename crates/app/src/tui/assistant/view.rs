@@ -186,15 +186,11 @@ pub fn transcript_rows(session: &AgentSession, width: usize) -> Vec<Line<'static
                 rows.push(Line::default());
                 rows.push(Line::from(done).dark_gray());
             }
-            Entry::Capped { cap_usd, cost } => {
+            Entry::Capped { cap, cost } => {
                 label(&mut rows, &mut speaker, Speaker::Revu);
                 rows.push(Line::default());
                 rows.push(
-                    Line::from(format!(
-                        " ■ Stopped at the ${cap_usd:.2} cap{}",
-                        spent(*cost)
-                    ))
-                    .yellow(),
+                    Line::from(format!(" ■ Stopped at the {cap} cap{}", spent(*cost))).yellow(),
                 );
             }
             Entry::Failed(why) => {
@@ -222,19 +218,14 @@ pub fn transcript_rows(session: &AgentSession, width: usize) -> Vec<Line<'static
 /// What a turn cost, for its last line: the turn's share, and the
 /// conversation's total once there was more than one turn.
 fn spent(cost: Option<Cost>) -> String {
-    let Some(Cost {
-        turn_usd,
-        total_usd,
-    }) = cost
-    else {
+    let Some(Cost { turn, total }) = cost else {
         return String::new();
     };
-    let turn = format!("{turn_usd:.2}");
-    let total = format!("{total_usd:.2}");
+    let (turn, total) = (turn.to_string(), total.to_string());
     if turn == total {
-        format!(" · ${turn}")
+        format!(" · {turn}")
     } else {
-        format!(" · ${turn} · ${total} in all")
+        format!(" · {turn} · {total} in all")
     }
 }
 
@@ -293,14 +284,11 @@ fn now(
     }
     if conversation.offer_continue && session.can_continue() {
         let cap = match session.transcript().last() {
-            Some(Entry::Capped { cap_usd, .. }) => *cap_usd,
-            _ => app.cost_cap.dollars(),
+            Some(Entry::Capped { cap, .. }) => format!("the {cap} cap"),
+            _ => "its cap".to_owned(),
         };
         return say(
-            format!(
-                "Stopped at the ${cap:.2} cap. Enter: continue, with the same cap · Esc: leave \
-                 it here"
-            ),
+            format!("Stopped at {cap}. Enter: continue, with the same cap · Esc: leave it here"),
             Style::new().yellow().bold(),
         );
     }
@@ -321,7 +309,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
-    use revu_ai_assistant::domain::{AgentEvent, Ask, Question, SessionId};
+    use revu_ai_assistant::domain::{AgentEvent, Ask, Question, SessionId, Spend};
     use revu_kernel::CommitSha;
 
     use crate::config::CostCap;
@@ -385,6 +373,30 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_is_counted_in_its_agents_unit() {
+        let mut app = app();
+        ask(&mut app, Ask::FullReview).unwrap();
+        event(
+            &mut app,
+            AgentEvent::Started(SessionId::parse("quick-catmint").unwrap()),
+        );
+        event(
+            &mut app,
+            AgentEvent::Capped {
+                cap: Spend::acus(0.5),
+                total: Some(Spend::acus(0.5214)),
+            },
+        );
+        let shown = screen(&app);
+        for expected in [
+            "■ Stopped at the 0.5 ACU cap · 0.521 ACU",
+            "Stopped at the 0.5 ACU cap. Enter: continue",
+        ] {
+            assert!(shown.contains(expected), "{expected:?} in:\n{shown}");
+        }
+    }
+
+    #[test]
     fn the_transcript_says_who_said_what() {
         let mut app = app();
         ask(&mut app, Ask::FullReview).unwrap();
@@ -400,7 +412,7 @@ mod tests {
             &mut app,
             AgentEvent::Finished {
                 turns: Some(3),
-                total_usd: Some(0.4213),
+                total: Some(Spend::dollars(0.4213)),
             },
         );
         let shown = screen(&app);
@@ -423,7 +435,7 @@ mod tests {
             &mut app,
             AgentEvent::Finished {
                 turns: Some(1),
-                total_usd: Some(0.4613),
+                total: Some(Spend::dollars(0.4613)),
             },
         );
         let shown = screen(&app);
@@ -448,8 +460,8 @@ mod tests {
         event(
             &mut app,
             AgentEvent::Capped {
-                cap_usd: 1.0,
-                total_usd: Some(1.2),
+                cap: Spend::dollars(1.0),
+                total: Some(Spend::dollars(1.2)),
             },
         );
         let shown = screen(&app);
@@ -487,7 +499,7 @@ mod tests {
             &mut app,
             AgentEvent::Finished {
                 turns: None,
-                total_usd: None,
+                total: None,
             },
         );
         let shown = screen(&app);
@@ -504,7 +516,7 @@ mod tests {
             &mut app,
             AgentEvent::Finished {
                 turns: None,
-                total_usd: None,
+                total: None,
             },
         );
         assert!(!screen(&app).contains("changed since"));

@@ -4,6 +4,7 @@ mod context;
 mod error;
 mod prompt;
 mod session;
+mod spend;
 
 pub use ask::{
     Ask, LINES_AROUND, LineAsk, MAX_LINE_CHARS, MAX_QUESTION_CHARS, Question, QuestionError,
@@ -21,3 +22,4 @@ pub use prompt::{
 pub use session::{
     AgentEvent, AgentSession, BeginError, Cost, Entry, SessionId, SessionIdError, Status,
 };
+pub use spend::{Spend, Unit};

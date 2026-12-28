@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
 
 use super::*;
-use crate::domain::{Prompt, PromptPolicy, ScratchFile};
+use crate::domain::{Prompt, PromptPolicy, ScratchFile, Spend};
 
 struct Fake {
     dir: TempDir,
@@ -157,7 +157,7 @@ async fn a_turn_runs_locked_down_in_its_own_folder() {
             AgentEvent::Text("Looks fine.".into()),
             AgentEvent::Finished {
                 turns: Some(2),
-                total_usd: Some(0.05)
+                total: Some(Spend::dollars(0.05))
             },
         ]
     );
@@ -340,8 +340,8 @@ async fn the_spending_limit_is_passed_and_explained() {
     assert_eq!(
         events.last(),
         Some(&AgentEvent::Capped {
-            cap_usd: 0.25,
-            total_usd: Some(0.31)
+            cap: Spend::dollars(0.25),
+            total: Some(Spend::dollars(0.31))
         })
     );
     assert!(fake.log("args").contains("--max-budget-usd\n0.25\n"));
