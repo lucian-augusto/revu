@@ -127,6 +127,18 @@ Claude asks the owner first.
 - [ ] `$EDITOR` for long comments
 - [ ] persist drafts to disk (a new `DraftStore` port + file adapter)
 - [ ] direct Claude Messages API adapter (raw HTTP)
+- [ ] Devin as a review agent: a second `ReviewAgent` adapter beside Claude Code (the review guide names
+      no agent, so it carries over), chosen in the config by default and per repository. First check what
+      Devin's API allows, and write the design down before building: Devin runs in Cognition's cloud, so
+      the PR's code and the prompt leave the machine (say so where it's chosen); it must not post to
+      GitHub, push or open PRs (the AI's answers stay read-only until they become drafts here); spending
+      capped per run, as with Claude; where its key is kept; and its events mapped to `AgentEvent`. Each
+      live run asks the owner first, as in Phase 4
+- [ ] custom review guides and skills, by default and per repository (in the config): a guide of the
+      reviewer's own, in place of the built-in one or added to it, and skills the agent may use. They come
+      from the reviewer's config folder, never from the repository under review (the PR could change
+      those); the untrusted-data framing isn't part of the guide and can't be changed; a skill gets no tool
+      beyond the agent's locked-down set; revu shows which guide and skills a review used
 - [ ] caching / ETags, background refresh of the inbox (partly done: the other PR list tabs load in the background at startup, and base branch protection is reused for 5 minutes; every loaded tab refreshes when you go back to it after posting, and once more 20 s later, when GitHub's search has caught up; still to do: ETags, and refreshing on its own)
 - [x] CLI arg `revu owner/repo#123` (or the PR's link) to jump straight to a PR
 - [x] `o` on the PR list: open any PR by name or link while revu runs (open in browser moves to `O`)
