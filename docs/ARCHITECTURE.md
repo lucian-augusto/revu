@@ -332,17 +332,25 @@ no second, weaker setup.
     so the environment can't point it elsewhere or add config: from an empty environment plus `PATH`, the home
     and config folders (for the reviewer's own git config) and the temporary folder.
   - `-c log.showSignature=false`, so no signature is checked with a program, and `-c safe.bareRepository=explicit`,
-    so git never takes a folder the PR wrote for a repository of its own.
+    so git never takes a folder the PR wrote for a repository of its own. That also refuses a bare clone
+    (a mirror, say) as the reviewer's folder, since it's found from the folder rather than named: to be settled
+    when part 3 adds the setting, by naming the git folder explicitly or by saying a bare clone isn't supported.
   - `GIT_NO_REPLACE_OBJECTS=1`, so a replacement ref (`refs/replace/`, which a mirror clone brings) can't change
     what a commit appears to hold.
   - **Offline** (#19): in a partial clone, git fetches missing objects on its own. `-c protocol.allow=never` and
     an empty `GIT_ALLOW_PROTOCOL` refuse every transport (the variable outranks every `protocol.*` setting, the
-    reviewer's own config included), and `GIT_NO_LAZY_FETCH=1` keeps git from trying; each holds without
-    the others. A missing object, a file in a blobless clone or a folder in a treeless one,
+    reviewer's own config included), and `GIT_NO_LAZY_FETCH=1` keeps git from trying. They don't all hold
+    alone: a `protocol.<name>.allow=always` in the reviewer's config beats `protocol.allow=never`, and a git that
+    doesn't know `GIT_NO_LAZY_FETCH` ignores it. `GIT_ALLOW_PROTOCOL` covers both, so it isn't redundant.
+    A missing object, a file in a blobless clone or a folder in a treeless one,
     is then an error revu reports; it never fetches. Tests read `--filter=blob:none` and `--filter=tree:0` clones,
     with and without `GIT_NO_LAZY_FETCH` and with a config that allows the transport, and check nothing was fetched.
   - A shallow clone's history stops where it was cut, and git doesn't fill it: the log of the PR's commits is then
-    marked as possibly incomplete.
+    marked as possibly incomplete. It may stop short, or, when the base's side was cut above where the two
+    met, list commits that aren't the PR's (a test shows both).
+  - The log is read as git writes it, a field at a time: at most 256 bytes of an author's name and 64 KiB of a
+    message are kept, and the commit is marked as cut. git stores messages of any size, and a few hundred
+    kilobytes of objects can hold a gigabyte of them.
   - Listing a commit's tree counts its folders against the limit, so a tree of nested folders and no file
     (a few kilobytes that unfold into billions of paths) stops at the limit at once.
   - No path longer than 4,096 bytes is read, and no more than one path's worth of git's output is held at a
