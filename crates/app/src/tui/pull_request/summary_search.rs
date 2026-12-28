@@ -274,7 +274,8 @@ impl PullRequestScreen {
         self.follow_summary_typing();
     }
 
-    /// After a new load: the rows are laid out again.
+    /// After a new load, or `M` with no layout to place a match in: the
+    /// rows are laid out again, so no row number kept from before holds.
     pub fn forget_summary_row(&mut self) {
         if let Some(search) = &mut self.summary_search {
             search.current = None;
@@ -835,6 +836,36 @@ mod tests {
         press(&mut app, KeyCode::Char('M'));
         narrow.draw(|frame| view::draw(frame, &app)).unwrap();
         // Back at the first width, no row of the other view passes for it.
+        let screen = shown(&app);
+        assert!(screen.contains(" 60 found "), "{screen}");
+        let search = pr_screen(&mut app).summary_search.as_ref().unwrap();
+        assert!(search.current.is_none() && search.lost.is_none());
+        // `n` goes on from the rows in view: the first match from the top.
+        let top = pr_screen(&mut app).scroll;
+        key(&mut app, KeyCode::Char('n'));
+        let screen = pr_screen(&mut app);
+        let (_, row) = screen.summary_search.as_ref().unwrap().current.unwrap();
+        let first = screen
+            .summary_rows_found()
+            .into_iter()
+            .find(|&found| found >= top);
+        assert_eq!(Some(row), first);
+        assert!(shown(&app).contains(" of 60 "), "{}", shown(&app));
+    }
+
+    /// With no layout to place it in, `M` drops the match too, whatever
+    /// threw the layout away.
+    #[test]
+    fn m_with_no_layout_drops_the_kept_match() {
+        let mut app = conversation_with("seen");
+        key(&mut app, KeyCode::Char('/'));
+        type_text(&mut app, "seen");
+        key(&mut app, KeyCode::Enter);
+        for _ in 1..10 {
+            key(&mut app, KeyCode::Char('n'));
+        }
+        *pr_screen(&mut app).summary.get_mut() = None;
+        key(&mut app, KeyCode::Char('M'));
         let screen = shown(&app);
         assert!(screen.contains(" 60 found "), "{screen}");
         let search = pr_screen(&mut app).summary_search.as_ref().unwrap();
