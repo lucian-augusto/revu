@@ -383,6 +383,25 @@ fn a_shallow_clones_log_says_it_may_stop_short() {
     assert!(log.incomplete);
     assert_eq!(log.commits.len(), 1, "the clone was cut at the head");
 
+    // The base two past where the two met, the head one, two deep: the
+    // base's side is cut above the meeting point, so git lists it as the
+    // pull request's.
+    let forked = Repo::new();
+    let met = forked.commit(&[], None, "met");
+    let met = forked.commit(&[], Some(&met), "met after");
+    let pr = forked.commit(&[], Some(&met), "the pull request's");
+    let first = forked.commit(&[], Some(&met), "base 1");
+    let second = forked.commit(&[], Some(&first), "base 2");
+    forked.git(&["update-ref", "refs/heads/main", &second]);
+    forked.git(&["update-ref", "refs/heads/pr", &pr]);
+    let clone = forked.clone_with(&["--depth=2", "--no-single-branch"], "cut");
+    let log = GitCheckout::with(&clone, test_env(&forked.home()))
+        .log(&sha(&second), &sha(&pr), 10)
+        .unwrap();
+    assert!(log.incomplete);
+    let listed: Vec<&str> = log.commits.iter().map(|c| c.message.as_str()).collect();
+    assert_eq!(listed, ["the pull request's", "met after"]);
+
     // The full history: complete.
     let full = source.clone_with(&[], "full");
     let log = GitCheckout::with(&full, test_env(&source.home()))
@@ -533,22 +552,153 @@ fn loose(repo: &Repo, object: &str) -> std::path::PathBuf {
     file
 }
 
-#[test]
-fn a_corrupt_commit_is_an_error_not_a_missing_one() {
-    let repo = Repo::new();
-    let head = repo.commit(&[], None, "head");
-    let file = loose(&repo, &head);
-    // git leaves its objects read-only.
-    let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+/// Make the file git keeps `object` in writable: git leaves it read-only.
+fn writable(file: &Path) {
+    let mut permissions = std::fs::metadata(file).unwrap().permissions();
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
-    std::fs::set_permissions(&file, permissions).unwrap();
-    std::fs::write(&file, b"not an object").unwrap();
-    let found = repo.checkout().has_commit(&sha(&head));
-    assert!(
-        matches!(&found, Err(CheckoutError::Git(said)) if said.contains("unable to unpack")),
-        "{found:?}"
+    std::fs::set_permissions(file, permissions).unwrap();
+}
+
+#[test]
+fn a_damaged_commit_is_an_error_not_a_missing_one() {
+    // Each, git says, is "Not a valid object name", after a line of its
+    // own: that one says it's there.
+    let repo = Repo::new();
+    let other = loose(&repo, &repo.blob(b"other"));
+    // What it is, how it's made, and what git says.
+    type Damage<'a> = (&'a str, &'a dyn Fn(&Path), &'a str);
+    let damage: [Damage; 3] = [
+        (
+            "corrupt",
+            &|file| std::fs::write(file, b"not an object").unwrap(),
+            "unable to unpack",
+        ),
+        (
+            "empty",
+            &|file| std::fs::write(file, b"").unwrap(),
+            "is empty",
+        ),
+        // Another object's file: sound, but not the commit's.
+        (
+            "not its own",
+            &|file| {
+                std::fs::copy(&other, file).unwrap();
+            },
+            "hash mismatch",
+        ),
+    ];
+    for (n, (what, damage, sign)) in damage.into_iter().enumerate() {
+        let head = repo.commit(&[], None, &format!("head {n}"));
+        let file = loose(&repo, &head);
+        writable(&file);
+        damage(&file);
+        let found = repo.checkout().has_commit(&sha(&head));
+        assert!(
+            matches!(&found, Err(CheckoutError::Git(said)) if said.contains(sign)),
+            "{what}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_long_name_or_message_comes_back_cut() {
+    let repo = Repo::new();
+    let base = repo.commit(&[], None, "base");
+    let tree = repo.git(&["write-tree"]);
+    let name = format!("user.name={}", "n".repeat(1000));
+    let message = "m".repeat(4 << 20);
+    let long = repo.git_in(
+        &repo.dir(),
+        &["-c", &name, "commit-tree", &tree, "-p", &base, "-F", "-"],
+        message.as_bytes(),
     );
+    // After it, a commit read whole: the long one's rest was skipped,
+    // not read as the next.
+    let head = repo.commit(&[], Some(&long), "after");
+    let log = repo.checkout().log(&sha(&base), &sha(&head), 10).unwrap();
+    assert_eq!(log.commits.len(), 2);
+    let (after, cut) = (&log.commits[0], &log.commits[1]);
+    assert_eq!(
+        (after.message.as_str(), after.author.as_str(), after.cut),
+        ("after", "Test", false)
+    );
+    assert_eq!(cut.sha, sha(&long));
+    assert!(cut.cut);
+    assert_eq!(cut.author, "n".repeat(MAX_NAME_BYTES));
+    assert_eq!(cut.message, "m".repeat(MAX_MESSAGE_BYTES));
+}
+
+#[test]
+fn a_field_is_never_held_past_its_limit() {
+    // 256 MiB of message, then the next field.
+    let huge = io::Read::chain(
+        io::Read::take(io::repeat(b'm'), 256 << 20),
+        &b"\0next\0"[..],
+    );
+    let mut stdout = io::BufReader::new(huge);
+    let mut field = Vec::new();
+    assert_eq!(
+        next_field(&mut stdout, 1000, &mut field).unwrap(),
+        Field::Cut
+    );
+    assert_eq!(field.len(), 1000);
+    assert!(
+        field.capacity() < 64 * 1024,
+        "{} bytes held",
+        field.capacity()
+    );
+    assert_eq!(
+        next_field(&mut stdout, 1000, &mut field).unwrap(),
+        Field::Whole
+    );
+    assert_eq!(field, b"next");
+    assert_eq!(
+        next_field(&mut stdout, 1000, &mut field).unwrap(),
+        Field::End
+    );
+
+    // Exactly the limit is whole; output that stops inside a field isn't.
+    let mut exact = io::BufReader::new(&b"abc\0abcd\0ab"[..]);
+    assert_eq!(next_field(&mut exact, 3, &mut field).unwrap(), Field::Whole);
+    assert_eq!(next_field(&mut exact, 3, &mut field).unwrap(), Field::Cut);
+    assert_eq!(field, b"abc");
+    assert_eq!(
+        next_field(&mut exact, 3, &mut field).unwrap(),
+        Field::Unended
+    );
+}
+
+#[test]
+fn a_log_that_isnt_four_fields_a_commit_isnt_read() {
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let read = |out: &[u8]| read_log(&mut io::BufReader::new(out)).unwrap();
+    let commit = format!("{sha}\0Ann\02026-01-01T00:00:00Z\0Fix it\n\0");
+    let commits = read(commit.as_bytes()).unwrap();
+    assert_eq!(commits.len(), 1);
+    assert_eq!(
+        (commits[0].author.as_str(), commits[0].message.as_str()),
+        ("Ann", "Fix it")
+    );
+    assert_eq!(read(b""), Some(Vec::new()));
+    // git writes the hash and the date: either one odd is no log of git's.
+    let long_date = format!("{sha}\0Ann\0{}\0Fix it\0", "9".repeat(200));
+    for odd in [
+        long_date.as_str(),
+        "not a hash\0Ann\0date\0Fix it\0",
+        &format!("{sha}\0Ann\0date\0"),
+        &format!("{sha}\0Ann\0date\0no end"),
+    ] {
+        assert_eq!(read(odd.as_bytes()), None, "{odd:?}");
+    }
+}
+
+#[test]
+fn text_cut_inside_a_character_drops_that_character() {
+    let text = "aé".as_bytes();
+    assert_eq!(lossy(&text[..2], true), "a");
+    // Not cut: the bytes were the author's, broken or not.
+    assert_eq!(lossy(&text[..2], false), "a\u{fffd}");
 }
 
 #[cfg(unix)]

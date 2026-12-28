@@ -64,15 +64,27 @@ pub struct Tree {
     pub more: bool,
 }
 
+/// The most kept of a commit's author name, in bytes.
+pub const MAX_NAME_BYTES: usize = 256;
+
+/// The most kept of a commit's message, in bytes: far past any real one.
+/// git stores messages of any size, and a few hundred kilobytes of objects
+/// can hold a gigabyte of them.
+pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+
 /// One commit of a pull request, as `git log` gives it. The name and the
 /// message are the PR author's text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitInfo {
     pub sha: CommitSha,
+    /// At most [`MAX_NAME_BYTES`].
     pub author: String,
     /// When it was written, as the commit says (ISO 8601).
     pub date: String,
+    /// At most [`MAX_MESSAGE_BYTES`].
     pub message: String,
+    /// The name or the message was longer, and only its start was kept.
+    pub cut: bool,
 }
 
 /// A pull request's commits, from [`CommitInfo`]s `git log` gave.
@@ -85,7 +97,7 @@ pub struct Log {
     /// The clone is shallow: its history stops where it was cut. The log
     /// may then stop short of the pull request's first commit or, when the
     /// base's history was cut before the two met, list commits that aren't
-    /// the pull request's (from reading git's rules; not seen).
+    /// the pull request's.
     pub incomplete: bool,
 }
 
@@ -100,10 +112,11 @@ pub enum CheckoutError {
     /// The clone doesn't have the commit.
     #[error("The checkout doesn't have commit {}.", .0.short())]
     MissingCommit(CommitSha),
-    /// The commit is there, but some of its folders or files aren't: a
-    /// partial clone, which git would fill from the network.
+    /// The commit is there, but git can't read some of its folders or
+    /// files: most often a partial clone, which git would fill from the
+    /// network; else a damaged one.
     #[error(
-        "The checkout lacks some of commit {}'s files (a partial clone), and revu doesn't fetch them.",
+        "The checkout lacks some of commit {}'s files (usually a partial clone), and revu doesn't fetch them.",
         .0.short()
     )]
     MissingObjects(CommitSha),
