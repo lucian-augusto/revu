@@ -155,7 +155,9 @@ impl GitCheckout {
         if !self.has_commit(commit)? {
             return Err(CheckoutError::MissingCommit(commit.clone()));
         }
-        let size = self.output(&["cat-file", "-s", "--end-of-options", commit.as_str()])?;
+        // The commit itself: a tag's id would size the tag.
+        let object = format!("{commit}^{{commit}}");
+        let size = self.output(&["cat-file", "-s", "--end-of-options", &object])?;
         if !size.status.success() {
             return Err(CheckoutError::Git(said(&size.stderr)));
         }
@@ -500,6 +502,11 @@ fn read_batch(
             }
             [id, "blob", size] if id == entry.id.as_str() => {
                 let size: usize = size.parse().map_err(|_| unexpected("an odd size"))?;
+                // What the tree said is what the caller planned for: never
+                // hold more.
+                if size as u64 != entry.size {
+                    return Err(unexpected("a size the tree didn't give"));
+                }
                 let mut contents = vec![0; size];
                 let mut end = [0];
                 stdout

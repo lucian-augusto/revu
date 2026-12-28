@@ -1,0 +1,422 @@
+//! The project as of a pull request's head commit, as revu copies it for
+//! the agent (step 4e): which entries of the commit's tree are copied,
+//! which are left out and why, and the texts that say so.
+//!
+//! Every path comes from the PR author, who can name a file anything git
+//! stores: `..`, `.git`, a name Windows reserves, two names that are one on
+//! a disk that ignores case. A path becomes a [`ProjectPath`] only once
+//! each of its parts is safe to create on any system revu runs on; the
+//! rest are listed, cleaned, never written.
+
+use std::collections::HashMap;
+use std::fmt::Write;
+
+use revu_kernel::CommitSha;
+
+use super::checkout::{CheckoutError, EntryKind, Log, Tree, TreeEntry};
+
+/// How much of a project is copied. What doesn't fit is left out and
+/// listed; the copy itself goes ahead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CopyLimits {
+    /// Entries of the tree listed, folders counted.
+    pub entries: usize,
+    /// The largest file copied, in bytes.
+    pub file_bytes: u64,
+    /// All the files copied together, in bytes.
+    pub total_bytes: u64,
+    /// Commits of the pull request listed.
+    pub commits: usize,
+}
+
+impl Default for CopyLimits {
+    fn default() -> Self {
+        Self {
+            entries: 20_000,
+            file_bytes: 1024 * 1024,
+            total_bytes: 50 * 1000 * 1000,
+            // As many as GitHub lists for a pull request.
+            commits: 250,
+        }
+    }
+}
+
+/// The longest part of a path, in bytes: what most file systems allow.
+pub const MAX_PART_BYTES: usize = 255;
+
+/// A path from a commit's tree that is safe to create under the copy's
+/// folder on Linux, macOS and Windows: UTF-8 parts joined by `/`, none of
+/// them empty, `.`, `..`, a name for `.git`, a name Windows reserves or
+/// changes, or holding a character that hides or that Windows forbids.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ProjectPath(String);
+
+impl ProjectPath {
+    pub fn parse(bytes: &[u8]) -> Result<Self, PathProblem> {
+        let path = std::str::from_utf8(bytes).map_err(|_| PathProblem::NotUtf8)?;
+        if path.is_empty() {
+            return Err(PathProblem::Climbs);
+        }
+        for part in path.split('/') {
+            check_part(part)?;
+        }
+        Ok(Self(path.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Its parts, top first.
+    pub fn parts(&self) -> impl Iterator<Item = &str> {
+        self.0.split('/')
+    }
+}
+
+/// Why a path isn't copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathProblem {
+    /// Its bytes aren't UTF-8.
+    NotUtf8,
+    /// An empty part, `.` or `..`: it could reach outside the copy.
+    Climbs,
+    /// A part names `.git` (in any case, with dots or spaces after it, or
+    /// as Windows' short name `GIT~1`): writing it could plant git config.
+    Git,
+    /// A control character, one that hides, or one Windows forbids
+    /// (`\ : * ? " < > |`).
+    Character,
+    /// A part ends with a dot or a space, which Windows drops.
+    Trailing,
+    /// A part is a device name Windows reserves (`CON`, `NUL`, `COM1`…).
+    Reserved,
+    /// A part is longer than [`MAX_PART_BYTES`].
+    Long,
+}
+
+impl PathProblem {
+    fn says(self) -> &'static str {
+        match self {
+            Self::NotUtf8 => "its name isn't UTF-8",
+            Self::Climbs => "it has an empty, `.` or `..` part",
+            Self::Git => "it names a `.git` folder",
+            Self::Character => "it has a hidden or control character, or one Windows forbids",
+            Self::Trailing => "a part ends with a dot or a space",
+            Self::Reserved => "a part is a name Windows reserves",
+            Self::Long => "a part is longer than 255 bytes",
+        }
+    }
+}
+
+fn check_part(part: &str) -> Result<(), PathProblem> {
+    if matches!(part, "" | "." | "..") {
+        return Err(PathProblem::Climbs);
+    }
+    if part.len() > MAX_PART_BYTES {
+        return Err(PathProblem::Long);
+    }
+    if part.chars().any(|c| {
+        revu_kernel::text::is_hidden(c)
+            || matches!(c, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+    }) {
+        return Err(PathProblem::Character);
+    }
+    // Windows drops trailing dots and spaces, so `.git.` is `.git`.
+    let trimmed = part.trim_end_matches(['.', ' ']);
+    if trimmed.eq_ignore_ascii_case(".git") || is_git_short_name(trimmed) {
+        return Err(PathProblem::Git);
+    }
+    if trimmed.len() != part.len() {
+        return Err(PathProblem::Trailing);
+    }
+    if is_reserved(part) {
+        return Err(PathProblem::Reserved);
+    }
+    Ok(())
+}
+
+/// `GIT~1`, `git~12`: the short names Windows may give `.git`.
+fn is_git_short_name(part: &str) -> bool {
+    part.get(..4)
+        .is_some_and(|start| start.eq_ignore_ascii_case("git~"))
+        && part.len() > 4
+        && part[4..].bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A device name Windows reserves, with or without an extension: `con`,
+/// `NUL.txt`, `com1`, `LPT9.log`, and the superscript forms `COM¹`.
+fn is_reserved(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or(part).trim_end();
+    let upper = stem.to_uppercase();
+    if matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    ["COM", "LPT"].iter().any(|device| {
+        upper.strip_prefix(device).is_some_and(|n| {
+            matches!(
+                n,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    })
+}
+
+/// Why an entry of the tree isn't copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Left {
+    Path(PathProblem),
+    /// Another entry has the same path on a disk that ignores case, or
+    /// one is a file where the other needs a folder.
+    Clash,
+    /// A symbolic link: it points wherever its author likes.
+    Link,
+    /// Another repository's commit.
+    Submodule,
+    /// Larger than [`CopyLimits::file_bytes`].
+    Large,
+    /// Past [`CopyLimits::total_bytes`].
+    Total,
+    /// Holds a NUL byte near its start, as git judges binary files.
+    Binary,
+}
+
+impl Left {
+    fn says(self) -> &'static str {
+        match self {
+            Self::Path(problem) => problem.says(),
+            Self::Clash => {
+                "another path is the same where case is ignored, or needs it as a folder"
+            }
+            Self::Link => "a symbolic link",
+            Self::Submodule => "a submodule",
+            Self::Large => "larger than the limit for one file",
+            Self::Total => "past the limit for all files together",
+            Self::Binary => "binary",
+        }
+    }
+}
+
+/// An entry left out: its path cleaned for showing (never for writing),
+/// and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOut {
+    pub path: String,
+    pub why: Left,
+}
+
+/// The most of a left-out path shown, in characters.
+const SHOWN_PATH_CHARS: usize = 200;
+
+impl LeftOut {
+    pub fn new(path: &[u8], why: Left) -> Self {
+        let shown = revu_kernel::text::plain(&String::from_utf8_lossy(path));
+        let path = match shown.char_indices().nth(SHOWN_PATH_CHARS) {
+            Some((end, _)) => format!("{}…", &shown[..end]),
+            None => shown,
+        };
+        Self { path, why }
+    }
+}
+
+/// What's copied of a tree and what's left out.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CopyPlan {
+    /// The files to read, in the tree's order, under paths safe to write.
+    pub files: Vec<(ProjectPath, TreeEntry)>,
+    pub left_out: Vec<LeftOut>,
+    /// The files' size together, as the tree gives it.
+    pub bytes: u64,
+    /// The tree has more entries than were listed.
+    pub more: bool,
+}
+
+/// Which of `tree`'s entries to copy, within `limits`.
+pub fn plan(tree: &Tree, limits: &CopyLimits) -> CopyPlan {
+    let mut plan = CopyPlan {
+        more: tree.more,
+        ..CopyPlan::default()
+    };
+    // Each path as a disk that ignores case sees it: a file, or a folder
+    // some file is in.
+    let mut taken: HashMap<String, bool> = HashMap::new();
+    for entry in &tree.entries {
+        let mut leave = |why| plan.left_out.push(LeftOut::new(&entry.path, why));
+        let path = match ProjectPath::parse(&entry.path) {
+            Ok(path) => path,
+            Err(problem) => {
+                leave(Left::Path(problem));
+                continue;
+            }
+        };
+        match entry.kind {
+            EntryKind::Symlink => {
+                leave(Left::Link);
+                continue;
+            }
+            EntryKind::Submodule => {
+                leave(Left::Submodule);
+                continue;
+            }
+            EntryKind::File | EntryKind::Executable => {}
+        }
+        if entry.size > limits.file_bytes {
+            leave(Left::Large);
+            continue;
+        }
+        if plan.bytes + entry.size > limits.total_bytes {
+            leave(Left::Total);
+            continue;
+        }
+        if !claim(&mut taken, &path) {
+            leave(Left::Clash);
+            continue;
+        }
+        plan.bytes += entry.size;
+        plan.files.push((path, entry.clone()));
+    }
+    plan
+}
+
+/// Take `path` for a file, and its parents for folders, as a disk that
+/// ignores case sees them. `false`, taking nothing, if one is taken the
+/// other way, or the file's path is taken at all.
+fn claim(taken: &mut HashMap<String, bool>, path: &ProjectPath) -> bool {
+    let folded = path.as_str().to_lowercase();
+    let folders: Vec<&str> = folded
+        .match_indices('/')
+        .map(|(slash, _)| &folded[..slash])
+        .collect();
+    let clash = taken.contains_key(&folded)
+        || folders
+            .iter()
+            .any(|folder| taken.get(*folder) == Some(&true));
+    if clash {
+        return false;
+    }
+    for folder in folders {
+        taken.entry(folder.to_owned()).or_insert(false);
+    }
+    taken.insert(folded, true);
+    true
+}
+
+/// A file of the copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectFile {
+    pub path: ProjectPath,
+    /// The PR author's, as the commit holds them.
+    pub contents: Vec<u8>,
+    pub executable: bool,
+}
+
+/// The project as of a pull request's head commit, ready to write: its
+/// files, the manifest that says what was left out, and the pull
+/// request's commits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectCopy {
+    pub head: CommitSha,
+    pub files: Vec<ProjectFile>,
+    pub manifest: String,
+    pub commits: String,
+}
+
+/// Whether contents look binary, as git judges them: a NUL byte in the
+/// first 8,000.
+pub fn is_binary(contents: &[u8]) -> bool {
+    contents.iter().take(8000).any(|&b| b == 0)
+}
+
+/// The most left-out entries named in the manifest; the rest are counted.
+pub const MAX_LISTED_LEFT_OUT: usize = 500;
+
+/// The manifest: what the copy holds, of which commit, and what was left
+/// out and why. The paths are the PR author's, cleaned.
+pub fn manifest(
+    head: &CommitSha,
+    copied: usize,
+    bytes: u64,
+    plan_more: bool,
+    left_out: &[LeftOut],
+) -> String {
+    let mut text = format!(
+        "The project as of commit {head}: {copied} file{} copied, {}.\n",
+        if copied == 1 { "" } else { "s" },
+        size(bytes)
+    );
+    if plan_more {
+        text.push_str(
+            "The tree has more entries than revu lists, so some files weren't looked at.\n",
+        );
+    }
+    if left_out.is_empty() {
+        text.push_str("Nothing was left out.\n");
+        return text;
+    }
+    let _ = writeln!(text, "\nLeft out ({}):", left_out.len());
+    for left in left_out.iter().take(MAX_LISTED_LEFT_OUT) {
+        let _ = writeln!(text, "- {}: {}", left.path, left.why.says());
+    }
+    if left_out.len() > MAX_LISTED_LEFT_OUT {
+        let _ = writeln!(text, "- and {} more", left_out.len() - MAX_LISTED_LEFT_OUT);
+    }
+    text
+}
+
+/// `bytes`, short: `512 bytes`, `3.4 KB`, `12.0 MB`.
+fn size(bytes: u64) -> String {
+    match bytes {
+        0..1000 => format!("{bytes} byte{}", if bytes == 1 { "" } else { "s" }),
+        1000..1_000_000 => format!("{:.1} KB", bytes as f64 / 1000.0),
+        _ => format!("{:.1} MB", bytes as f64 / 1_000_000.0),
+    }
+}
+
+/// The pull request's commits as a text for the agent, newest first, or
+/// why they aren't there. Names and messages are the PR author's, cleaned
+/// line by line.
+pub fn commits(log: &Result<Log, CheckoutError>, base: &CommitSha) -> String {
+    let log = match log {
+        Ok(log) => log,
+        Err(CheckoutError::MissingCommit(missing)) if missing == base => {
+            return format!(
+                "The pull request's commits aren't listed: the clone doesn't have its base \
+                 commit {base}, as in a shallow clone. Fetching that commit from the \
+                 repository's remote (`git fetch <remote> {base}`) adds it.\n"
+            );
+        }
+        Err(e) => return format!("The pull request's commits aren't listed: {e}\n"),
+    };
+    let mut text = String::new();
+    if log.incomplete {
+        text.push_str(
+            "The clone is shallow, so this list may stop short of the first commit, or hold \
+             commits that aren't the pull request's.\n\n",
+        );
+    }
+    if log.commits.is_empty() {
+        text.push_str("No commits are listed.\n");
+    }
+    for commit in &log.commits {
+        let _ = writeln!(text, "commit {}", commit.sha);
+        let _ = writeln!(text, "Author: {}", revu_kernel::text::plain(&commit.author));
+        let _ = writeln!(text, "Date:   {}", revu_kernel::text::plain(&commit.date));
+        text.push('\n');
+        for line in commit.message.lines() {
+            let _ = writeln!(text, "    {}", revu_kernel::text::plain(line));
+        }
+        if commit.cut {
+            text.push_str("    (cut: longer than revu reads)\n");
+        }
+        text.push('\n');
+    }
+    if log.more {
+        text.push_str("There may be more commits than are listed.\n");
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests;
