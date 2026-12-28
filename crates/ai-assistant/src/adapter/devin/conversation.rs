@@ -6,12 +6,13 @@
 //! trusted: texts are cleaned where they are drawn, and what revu acts on
 //! (the session id, the mode, the tools, the paths) is checked.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use super::command::MODE;
 use crate::adapter::process::Stop;
+use crate::adapter::project_files::PROJECT_DIR;
 use crate::domain::{AgentEvent, AgentTurn, SessionId};
 
 /// The version of the Agent Client Protocol spoken.
@@ -22,6 +23,9 @@ const SIGNED_OUT: i64 = -32000;
 
 /// The longest message kept, in bytes: far above what a model writes in one.
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
+
+/// The longest tag of Devin's looked for in its text, in bytes.
+const MAX_TAG_BYTES: usize = 1_000;
 
 /// revu's requests, in the order it makes them; each one's id is its place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,7 +118,7 @@ impl Conversation {
 
     /// The message written so far, as the reviewer is told it.
     pub fn written(&mut self) -> Option<Step> {
-        let text = std::mem::take(&mut self.text);
+        let text = cited(&std::mem::take(&mut self.text), &self.work);
         (!text.trim().is_empty()).then_some(Step::Tell(AgentEvent::Text(text)))
     }
 
@@ -263,12 +267,73 @@ fn refused(error: &Value) -> Stop {
     })
 }
 
+/// `text` with Devin's own tags for code turned into what revu asks for, and
+/// what a finding can start a draft from: a place in a code span, with the
+/// path the pull request gives the file. `<ref_snippet
+/// file="/…/project/src/a.rs" lines="3-5" />` is `src/a.rs:3-5`.
+fn cited(text: &str, work: &Path) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    // Whether `out` ends inside a code span of the agent's own.
+    let mut in_code = false;
+    while let Some(at) = rest.find("<ref_") {
+        out.push_str(&rest[..at]);
+        for c in rest[..at].chars() {
+            in_code = (c == '`') != in_code && c != '\n';
+        }
+        rest = &rest[at..];
+        // Not far ahead, or many tags left open would take ever longer.
+        let mut ahead = rest.len().min(MAX_TAG_BYTES);
+        while !rest.is_char_boundary(ahead) {
+            ahead -= 1;
+        }
+        let Some((place, end)) = rest[..ahead]
+            .find("/>")
+            .and_then(|end| Some((place(&rest[..end], work)?, end)))
+        else {
+            out.push_str("<ref_");
+            rest = &rest["<ref_".len()..];
+            continue;
+        };
+        rest = &rest[end + "/>".len()..];
+        if in_code {
+            out.push_str(&place);
+            continue;
+        }
+        // Two code spans side by side would be one.
+        let apart = |side: bool| if side { " " } else { "" };
+        let (before, after) = (out.ends_with('`'), rest.starts_with('`'));
+        out.extend([apart(before), "`", &place, "`", apart(after)]);
+    }
+    out + rest
+}
+
+/// The place a tag names: `path`, or `path:lines`.
+fn place(tag: &str, work: &Path) -> Option<String> {
+    let file = Path::new(attribute(tag, "file")?);
+    let file = match file.strip_prefix(work) {
+        Ok(inside) => inside.strip_prefix(PROJECT_DIR).unwrap_or(inside),
+        Err(_) => file,
+    };
+    let mut place = file.to_string_lossy().into_owned();
+    if let Some(lines) = attribute(tag, "lines") {
+        place.extend([":", lines]);
+    }
+    (!place.contains('`')).then_some(place)
+}
+
+/// The value of `name="…"` in a tag.
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let (_, after) = tag.split_once(&format!(" {name}=\""))?;
+    after.split_once('"').map(|(value, _)| value)
+}
+
 #[cfg(test)]
 mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::domain::Prompt;
+    use crate::domain::{Prompt, findings};
 
     /// A conversation in a folder of its own.
     struct Talk {
@@ -547,5 +612,53 @@ mod tests {
         ] {
             assert_eq!(talk.conversation.hear(line.as_bytes()), [], "{line}");
         }
+    }
+
+    #[test]
+    fn devins_tags_for_code_become_places() {
+        let work = Path::new("/w");
+        for (said, shown) in [
+            (
+                r#"See <ref_snippet file="/w/project/src/a.rs" lines="3-5" />."#,
+                "See `src/a.rs:3-5`.",
+            ),
+            (
+                r#"<ref_file file="/w/diff/0001.diff" /><ref_file file="/x/b.rs"/>"#,
+                "`diff/0001.diff` `/x/b.rs`",
+            ),
+            (r#"`x`<ref_file file="/w/a.rs" />`y`"#, "`x` `a.rs` `y`"),
+            // The pull request's own `project`, in the copy and named as is.
+            (
+                r#"<ref_file file="/w/project/project/a.rs" /> <ref_file file="project/a.rs" />"#,
+                "`project/a.rs` `project/a.rs`",
+            ),
+            // In a code span already, but not after one that never closes.
+            (
+                r#"`at <ref_file file="/w/a.rs" />`, <ref_file file="/w/b.rs" />"#,
+                "`at a.rs`, `b.rs`",
+            ),
+            ("it`s\n<ref_file file=\"/w/a.rs\" />", "it`s\n`a.rs`"),
+            // Not one: as it was.
+            ("a <ref_file> b />", "a <ref_file> b />"),
+            (
+                r#"<ref_snippet lines="3" />"#,
+                r#"<ref_snippet lines="3" />"#,
+            ),
+            (r#"<ref_file file="/w/a.rs""#, r#"<ref_file file="/w/a.rs""#),
+            (
+                r#"<ref_file file="/w/`a.rs" />"#,
+                r#"<ref_file file="/w/`a.rs" />"#,
+            ),
+        ] {
+            assert_eq!(cited(said, work), shown);
+        }
+        // So a finding that names its lines this way can start a draft.
+        let said = "**Finding 1, LOW, certain: it overflows.**\n- **Where:** \
+                    <ref_snippet file=\"/w/project/src/a.rs\" lines=\"3-5\" />";
+        let found = findings(&cited(said, work));
+        assert_eq!(found[0].places[0].to_string(), "src/a.rs:3-5");
+        // Many left open don't take ever longer.
+        let open = "<ref_".repeat(200_000);
+        assert_eq!(cited(&open, work), open);
     }
 }
