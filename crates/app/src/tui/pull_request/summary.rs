@@ -203,20 +203,25 @@ impl PullRequestScreen {
     pub(crate) fn switch_markdown(&mut self, view: markdown::View) {
         // The Files tab follows the cursor's line, which both views share.
         self.files.free = false;
-        let Some(old) = self.summary.get_mut().take() else {
+        let old = self.summary.get_mut().take();
+        let laid_out = self.pull_request.is_some();
+        let Some(mut old) = old.filter(|old| laid_out && old.width > 0) else {
+            // Nothing to place a kept match in: dropped, so no row of the
+            // other view can pass for it.
+            self.forget_summary_row();
             return;
         };
-        let Some(pr) = self.pull_request.as_deref() else {
-            return;
-        };
-        if old.view == view || old.width == 0 {
+        if old.view == view {
+            *self.summary.get_mut() = Some(old);
             return;
         }
-        let mut old = old;
         let top = self.scroll.min(self.max_scroll.get());
         let (section, into) = old.place_of(top);
         let was = old.section(section).len().max(1);
         let found = self.match_place(&mut old);
+        let Some(pr) = self.pull_request.as_deref() else {
+            return;
+        };
         let mut new = SummaryCache::new(summary(pr, Timestamp::now(), view), view);
         let total = new.rows(old.width).len();
         let now = new.section(section);
