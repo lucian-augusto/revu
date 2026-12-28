@@ -352,6 +352,10 @@ no second, weaker setup.
     message are kept (counted again once made text, as each byte that isn't UTF-8 becomes three), and the commit
     is marked as cut. The log stops there, marked as having more: git stores messages of any size, and a few
     hundred kilobytes of objects can hold gigabytes of them, which reading on would mean reading.
+  - git loads a commit whole to read any of it, so the PR's head and base are refused when larger than 1 MiB,
+    sized from the object's header alone. GitHub refuses a 256 MiB commit ("non-blob object size limit exceeded",
+    seen in a push to a sandbox); its exact limit isn't known, so a commit between the two can still be large,
+    and git holds it while listing the log.
   - Listing a commit's tree counts its folders against the limit, so a tree of nested folders and no file
     (a few kilobytes that unfold into billions of paths) stops at the limit at once.
   - No path longer than 4,096 bytes is read, and no more than one path's worth of git's output is held at a

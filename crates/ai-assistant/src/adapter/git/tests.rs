@@ -649,6 +649,35 @@ fn a_long_message_comes_back_cut_and_the_log_stops_there() {
 }
 
 #[test]
+fn a_head_or_base_over_the_limit_is_refused() {
+    let repo = Repo::new();
+    let base = repo.commit(&[], None, "base");
+    let huge = commit_with(&repo, &base, None, "m".repeat(2 << 20).as_bytes());
+    let (base, huge) = (sha(&base), sha(&huge));
+    let checkout = repo.checkout();
+    let too_large = Err(CheckoutError::CommitTooLarge(huge.clone()));
+    assert_eq!(checkout.tree(&huge, 10).map(|_| ()), too_large);
+    assert_eq!(checkout.log(&base, &huge, 10).map(|_| ()), too_large);
+    let after = sha(&repo.commit(&[], Some(huge.as_str()), "after"));
+    assert_eq!(checkout.log(&huge, &after, 10).map(|_| ()), too_large);
+    // Just under it is read.
+    let header = repo
+        .git(&["cat-file", "-s", base.as_str()])
+        .parse::<u64>()
+        .unwrap();
+    let fits = "m".repeat((MAX_COMMIT_BYTES - header - 64) as usize);
+    let fits = sha(&commit_with(&repo, base.as_str(), None, fits.as_bytes()));
+    assert!(checkout.tree(&fits, 10).is_ok());
+    assert_eq!(
+        CheckoutError::CommitTooLarge(huge.clone()).to_string(),
+        format!(
+            "Commit {} is larger than 1 MiB (its message, most likely), so revu doesn't read it.",
+            huge.short()
+        )
+    );
+}
+
+#[test]
 fn a_long_name_comes_back_cut_and_the_log_stops_there() {
     let repo = Repo::new();
     let base = repo.commit(&[], None, "base");

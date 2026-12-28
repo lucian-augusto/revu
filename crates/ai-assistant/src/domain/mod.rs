@@ -9,8 +9,8 @@ pub use ask::{
     Ask, LINES_AROUND, LineAsk, MAX_LINE_CHARS, MAX_QUESTION_CHARS, Question, QuestionError,
 };
 pub use checkout::{
-    CheckoutError, CommitInfo, EntryKind, Log, MAX_MESSAGE_BYTES, MAX_NAME_BYTES, MAX_PATH_BYTES,
-    ObjectId, Tree, TreeEntry,
+    CheckoutError, CommitInfo, EntryKind, Log, MAX_COMMIT_BYTES, MAX_MESSAGE_BYTES, MAX_NAME_BYTES,
+    MAX_PATH_BYTES, ObjectId, Tree, TreeEntry,
 };
 pub use context::{ContextFile, Discussion, Missing, Remark, ReviewContext, Thread, ThreadLine};
 pub use error::AssistError;

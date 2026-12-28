@@ -64,6 +64,13 @@ pub struct Tree {
     pub more: bool,
 }
 
+/// The largest commit read, in bytes: its header and message together.
+/// A real one is a few kilobytes. git loads a commit whole to read any of
+/// it, so a huge one costs memory in git even when revu keeps a little.
+pub const MAX_COMMIT_BYTES: u64 = 1024 * 1024;
+// [`CheckoutError::CommitTooLarge`]'s message says it in words.
+const _: () = assert!(MAX_COMMIT_BYTES == 1024 * 1024);
+
 /// The most kept of a commit's author name, in bytes.
 pub const MAX_NAME_BYTES: usize = 256;
 
@@ -131,6 +138,13 @@ pub enum CheckoutError {
         .0.short()
     )]
     PathTooLong(CommitSha),
+    /// The pull request's head or base commit is larger than
+    /// [`MAX_COMMIT_BYTES`]: a message that size is made to cost memory.
+    #[error(
+        "Commit {} is larger than 1 MiB (its message, most likely), so revu doesn't read it.",
+        .0.short()
+    )]
+    CommitTooLarge(CommitSha),
     /// git couldn't be started.
     #[error("git couldn't be run: {0}")]
     Run(String),

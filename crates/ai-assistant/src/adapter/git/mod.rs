@@ -27,8 +27,8 @@ use std::process::{Child, Command, Output, Stdio};
 use revu_kernel::CommitSha;
 
 use crate::domain::{
-    CheckoutError, CommitInfo, EntryKind, Log, MAX_MESSAGE_BYTES, MAX_NAME_BYTES, MAX_PATH_BYTES,
-    ObjectId, Tree, TreeEntry,
+    CheckoutError, CommitInfo, EntryKind, Log, MAX_COMMIT_BYTES, MAX_MESSAGE_BYTES, MAX_NAME_BYTES,
+    MAX_PATH_BYTES, ObjectId, Tree, TreeEntry,
 };
 use crate::port::outbound::Checkout;
 
@@ -148,13 +148,25 @@ impl GitCheckout {
             .map_err(|e| CheckoutError::Run(e.to_string()))
     }
 
-    /// The clone is a repository and has `commit`.
+    /// The clone is a repository and has `commit`, of a size to read.
+    /// The size comes from the object's header alone: git doesn't load the
+    /// commit to tell it.
     fn check(&self, commit: &CommitSha) -> Result<(), CheckoutError> {
-        if self.has_commit(commit)? {
-            Ok(())
-        } else {
-            Err(CheckoutError::MissingCommit(commit.clone()))
+        if !self.has_commit(commit)? {
+            return Err(CheckoutError::MissingCommit(commit.clone()));
         }
+        let size = self.output(&["cat-file", "-s", "--end-of-options", commit.as_str()])?;
+        if !size.status.success() {
+            return Err(CheckoutError::Git(said(&size.stderr)));
+        }
+        let size: u64 = std::str::from_utf8(&size.stdout)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .ok_or_else(|| CheckoutError::Git("cat-file said an odd size.".into()))?;
+        if size > MAX_COMMIT_BYTES {
+            return Err(CheckoutError::CommitTooLarge(commit.clone()));
+        }
+        Ok(())
     }
 }
 
