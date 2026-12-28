@@ -821,7 +821,11 @@ mod tests {
                     before.push(state);
                 }
             }
-            assert!((40..MAX_UNDO).contains(&editor.undo.len()), "{}", editor.undo.len());
+            assert!(
+                (40..MAX_UNDO).contains(&editor.undo.len()),
+                "{}",
+                editor.undo.len()
+            );
             let last = shown(&editor);
             let mut after = before[1..].to_vec();
             after.push(last);
