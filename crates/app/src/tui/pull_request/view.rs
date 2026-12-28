@@ -54,8 +54,12 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, screen: &PullRequestScreen
         return;
     };
     match screen.tab {
-        PullRequestTab::Summary => summary::draw_summary(frame, body, block, screen, pr),
-        PullRequestTab::Files => files::draw(frame, body, screen, pr, refreshing, draft),
+        PullRequestTab::Summary => {
+            summary::draw_summary(frame, body, block, screen, pr, app.markdown);
+        }
+        PullRequestTab::Files => {
+            files::draw(frame, body, screen, pr, refreshing, draft, app.markdown);
+        }
         PullRequestTab::Assistant => assistant::view::draw(frame, body, block, app, screen, pr),
     }
 }
@@ -174,6 +178,7 @@ pub const SUMMARY_HELP: &[(&str, &str)] = &[
     ("g / G", "top / bottom"),
     ("/", "find in the Summary; Enter keeps it"),
     ("n / N", "next / previous match, once kept"),
+    ("M", "Markdown: rendered or as written"),
     ("Tab, 1 2 3", "switch tabs"),
     ("C", "comment (or reopen the kept one)"),
     ("a", "review: approve"),
@@ -202,6 +207,7 @@ pub const FILES_HELP: &[(&str, &str)] = &[
     ("D", "delete all your drafts here"),
     ("R", "reply here, else to one at the top"),
     ("h", "show or hide others' comments"),
+    ("M", "Markdown: rendered or as written"),
     ("Tab, 1 2 3", "switch tabs"),
     ("C", "comment (or reopen the kept one)"),
     ("a", "review: approve"),

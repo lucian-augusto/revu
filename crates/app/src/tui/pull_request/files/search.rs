@@ -377,7 +377,7 @@ mod tests {
     fn while_typing_every_key_is_text() {
         let mut app = two_files();
         press(&mut app, KeyCode::Char('/'));
-        type_text(&mut app, "q?caxsdRCDhf12rO");
+        type_text(&mut app, "q?caxsdRCDhf12rOM");
         press(&mut app, KeyCode::Tab);
         let screen = pr_screen(&mut app);
         assert_eq!(screen.tab, PullRequestTab::Files);
@@ -385,8 +385,9 @@ mod tests {
         assert!(screen.files.show_list && screen.files.show_comments);
         assert_eq!(
             screen.files.search.as_ref().unwrap().search.editor.text(),
-            "q?caxsdRCDhf12rO"
+            "q?caxsdRCDhf12rOM"
         );
+        assert_eq!(app.markdown, crate::tui::view::markdown::View::Rendered);
         assert!(!app.show_help);
         assert!(app.status.is_none());
     }
