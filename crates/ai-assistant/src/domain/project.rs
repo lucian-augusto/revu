@@ -181,6 +181,11 @@ pub enum Left {
     Total,
     /// Holds a NUL byte near its start, as git judges binary files.
     Binary,
+    /// Instructions or settings an agent may load from the folders it
+    /// reads: `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`, anything in a
+    /// `.claude` folder. In the copy they would be the PR author's
+    /// instructions to the agent.
+    AgentConfig,
 }
 
 impl Left {
@@ -195,6 +200,7 @@ impl Left {
             Self::Large => "larger than the limit for one file",
             Self::Total => "past the limit for all files together",
             Self::Binary => "binary",
+            Self::AgentConfig => "instructions or settings for an AI agent",
         }
     }
 }
@@ -227,7 +233,8 @@ pub struct CopyPlan {
     /// The files to read, in the tree's order, under paths safe to write.
     pub files: Vec<(ProjectPath, TreeEntry)>,
     pub left_out: Vec<LeftOut>,
-    /// The files' size together, as the tree gives it.
+    /// The files' size together, as the tree gives it: up to twice
+    /// [`CopyLimits::total_bytes`], as binaries among them don't count.
     pub bytes: u64,
     /// The tree has more entries than were listed.
     pub more: bool,
@@ -251,6 +258,10 @@ pub fn plan(tree: &Tree, limits: &CopyLimits) -> CopyPlan {
                 continue;
             }
         };
+        if is_agent_config(&path) {
+            leave(Left::AgentConfig);
+            continue;
+        }
         match entry.kind {
             EntryKind::Symlink => {
                 leave(Left::Link);
@@ -266,7 +277,9 @@ pub fn plan(tree: &Tree, limits: &CopyLimits) -> CopyPlan {
             leave(Left::Large);
             continue;
         }
-        if plan.bytes + entry.size > limits.total_bytes {
+        // Binaries are found only once read, and don't count: twice the
+        // total is read at most, and the total itself is kept to then.
+        if plan.bytes + entry.size > limits.total_bytes.saturating_mul(2) {
             leave(Left::Total);
             continue;
         }
@@ -280,24 +293,48 @@ pub fn plan(tree: &Tree, limits: &CopyLimits) -> CopyPlan {
     plan
 }
 
+/// Whether `path` is one an agent may load as instructions or settings,
+/// in any case: `CLAUDE.md`, `CLAUDE.local.md` or `.mcp.json` at any
+/// depth, or anything with a `.claude` part.
+fn is_agent_config(path: &ProjectPath) -> bool {
+    path.parts().any(|part| {
+        [".claude", "claude.md", "claude.local.md", ".mcp.json"]
+            .iter()
+            .any(|name| part.eq_ignore_ascii_case(name))
+    })
+}
+
+/// `text` as a disk that ignores case may see it: `ſ` is `s`, `ß` is
+/// `ss`, `K` (Kelvin) is `k`. Upper, then lower case does what full case
+/// folding does for these. Two names in two Unicode forms (`é` as one
+/// character or two) aren't matched here: the disk itself refuses the
+/// second, when each file is created only if it isn't there.
+fn fold(text: &str) -> String {
+    text.to_uppercase().to_lowercase()
+}
+
 /// Take `path` for a file, and its parents for folders, as a disk that
 /// ignores case sees them. `false`, taking nothing, if one is taken the
 /// other way, or the file's path is taken at all.
 fn claim(taken: &mut HashMap<String, bool>, path: &ProjectPath) -> bool {
-    let folded = path.as_str().to_lowercase();
-    let folders: Vec<&str> = folded
-        .match_indices('/')
-        .map(|(slash, _)| &folded[..slash])
-        .collect();
-    let clash = taken.contains_key(&folded)
-        || folders
-            .iter()
-            .any(|folder| taken.get(*folder) == Some(&true));
-    if clash {
+    let folded = fold(path.as_str());
+    if taken.contains_key(&folded) {
         return false;
     }
-    for folder in folders {
-        taken.entry(folder.to_owned()).or_insert(false);
+    // Its folders, nearest first, up to the first one already taken as a
+    // folder: those above that one were checked when it was taken.
+    let mut new = Vec::new();
+    let mut end = folded.len();
+    while let Some(slash) = folded[..end].rfind('/') {
+        match taken.get(&folded[..slash]) {
+            Some(true) => return false,
+            Some(false) => break,
+            None => new.push(slash),
+        }
+        end = slash;
+    }
+    for slash in new {
+        taken.insert(folded[..slash].to_owned(), false);
     }
     taken.insert(folded, true);
     true

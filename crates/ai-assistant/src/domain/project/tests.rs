@@ -148,9 +148,10 @@ fn links_submodules_and_bad_paths_are_listed_not_copied() {
 
 #[test]
 fn files_over_the_limits_are_left_out_and_the_rest_go_on() {
+    // Twice the total is read: binaries among the files don't count.
     let limits = CopyLimits {
         file_bytes: 100,
-        total_bytes: 250,
+        total_bytes: 125,
         ..CopyLimits::default()
     };
     let plan = plan(
@@ -314,5 +315,81 @@ fn commits_that_cant_be_listed_say_why() {
         text,
         "The pull request's commits aren't listed: Commit 2222222 is larger than 1 MiB (its \
          message, most likely), so revu doesn't read it.\n"
+    );
+}
+
+#[test]
+fn files_an_agent_may_load_as_instructions_are_left_out() {
+    let plan = plan(
+        &tree(vec![
+            file("CLAUDE.md", 1),
+            file("docs/claude.MD", 1),
+            file("CLAUDE.local.md", 1),
+            file(".claude/settings.json", 1),
+            file("pkg/.CLAUDE/skills/x/SKILL.md", 1),
+            file(".mcp.json", 1),
+            file("sub/.MCP.json", 1),
+            // Names an agent doesn't load stay.
+            file("claude.rs", 1),
+            file("CLAUDE.md.bak", 1),
+            file("docs/claude/notes.md", 1),
+        ]),
+        &CopyLimits::default(),
+    );
+    assert_eq!(
+        copied(&plan),
+        ["claude.rs", "CLAUDE.md.bak", "docs/claude/notes.md"]
+    );
+    assert!(plan.left_out.iter().all(|l| l.why == Left::AgentConfig));
+    assert_eq!(plan.left_out.len(), 7);
+}
+
+#[test]
+fn names_a_disk_folds_together_are_copied_once() {
+    let folded = plan(
+        &tree(vec![
+            file("class.rs", 1),
+            file("cla\u{17f}s.rs", 1),
+            file("stra\u{df}e.txt", 1),
+            file("strasse.txt", 1),
+            file("\u{212a}elvin", 1),
+            file("kelvin", 1),
+            file("\u{fb01}le", 1),
+            file("FILE", 1),
+        ]),
+        &CopyLimits::default(),
+    );
+    assert_eq!(
+        copied(&folded),
+        ["class.rs", "stra\u{df}e.txt", "\u{212a}elvin", "\u{fb01}le"]
+    );
+    assert_eq!(folded.left_out.len(), 4);
+    assert!(folded.left_out.iter().all(|l| l.why == Left::Clash));
+
+    // One character or two for `é`: both are planned. The disk is what
+    // knows they're one, and the copy creates a file only if it isn't
+    // there (part 2b).
+    let both = plan(
+        &tree(vec![file("caf\u{e9}", 1), file("cafe\u{301}", 1)]),
+        &CopyLimits::default(),
+    );
+    assert_eq!(both.files.len(), 2);
+}
+
+#[test]
+fn a_deep_tree_plans_quickly() {
+    // 2,000 files at the bottom of 2,000 nested folders: each file's
+    // folders are known after the first.
+    let folders = "d/".repeat(2000);
+    let entries = (0..2000)
+        .map(|n| file(&format!("{folders}f{n}"), 1))
+        .collect();
+    let started = std::time::Instant::now();
+    let plan = plan(&tree(entries), &CopyLimits::default());
+    assert_eq!(plan.files.len(), 2000);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
     );
 }

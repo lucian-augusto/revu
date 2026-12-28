@@ -172,3 +172,45 @@ fn a_log_that_cant_be_listed_still_leaves_the_copy() {
         copy.commits
     );
 }
+
+#[test]
+fn binaries_dont_count_against_the_total() {
+    // Five binaries first, then ten sources: the sources all fit the
+    // total, though with the binaries they'd pass it.
+    let mut entries = Vec::new();
+    for n in 0..5 {
+        entries.push(entry(n, &format!("img{n}.png"), EntryKind::File, &[0; 100]));
+    }
+    for n in 5..15 {
+        entries.push(entry(
+            n,
+            &format!("src{n}.rs"),
+            EntryKind::File,
+            &[b'x'; 100],
+        ));
+    }
+    // And one more source: read, as the plan reads up to twice the total,
+    // but past the total once read.
+    entries.push(entry(15, "late.rs", EntryKind::File, &[b'x'; 100]));
+    let limits = CopyLimits {
+        file_bytes: 100,
+        total_bytes: 1000,
+        ..CopyLimits::default()
+    };
+    let copy = copy_project(
+        &fake(entries, Ok(one_commit())),
+        &sha(BASE),
+        &sha(HEAD),
+        &limits,
+    )
+    .unwrap();
+    let names: Vec<&str> = copy.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(names.len(), 10, "{names:?}");
+    assert!(names.iter().all(|n| n.starts_with("src")));
+    assert!(
+        copy.manifest
+            .contains("- late.rs: past the limit for all files together"),
+        "{}",
+        copy.manifest
+    );
+}

@@ -34,6 +34,8 @@ pub fn copy_project(
         let path = paths.next().expect("one path per entry");
         if is_binary(&contents) {
             left_out.push(LeftOut::new(&entry.path, Left::Binary));
+        } else if bytes + contents.len() as u64 > limits.total_bytes {
+            left_out.push(LeftOut::new(&entry.path, Left::Total));
         } else {
             bytes += contents.len() as u64;
             files.push(ProjectFile {
