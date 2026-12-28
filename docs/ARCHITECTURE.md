@@ -372,9 +372,16 @@ no second, weaker setup.
     Windows forbids (`\ : * ? " < > |`, which also rules out `C:` and NTFS streams);
   - parts ending with a dot or a space, device names Windows reserves (`CON`, `nul.txt`, `COM1`, `LPT¹`), parts
     over 255 bytes;
-  - two paths that are one where case is ignored, or a file where another path needs a folder: the first wins.
+  - two paths that are one where case is ignored (folded fully: `ſ` is `s`, `ß` is `ss`), or a file where another
+    path needs a folder: the first wins. Two Unicode forms of one name (`é` as one character or two) are left to
+    the disk, which alone knows its rules: each file is created only if it isn't there.
+  - instructions or settings an agent may load from the folders it reads: `CLAUDE.md`, `CLAUDE.local.md` and
+    `.mcp.json` at any depth and in any case, and anything in a `.claude` folder. In the copy they'd be the PR
+    author's instructions to the agent; the diff still shows any change to them.
   Links and submodules are listed, never copied. A file over the limit for one file (1 MiB by default), past the
-  limit for all (50 MB), or binary (a NUL in its first 8,000 bytes) is left out and listed; the copy goes on. Only
+  limit for all (50 MB), or binary (a NUL in its first 8,000 bytes) is left out and listed; the copy goes on.
+  Binaries are found only once read and don't count against the total: up to twice the total is read, and the
+  total is kept to as files are. Only
   the files the plan keeps are read, at the size the tree gave: git answering with another size is an error.
   The manifest and the pull request's commits are written for the agent beside the files; a log that can't be
   listed (a shallow clone without the base) says why in its place, and the files are still copied.
