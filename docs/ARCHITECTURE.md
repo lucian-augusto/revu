@@ -268,7 +268,8 @@ turn the difference (`Cost`), and the tab shows both once there is more than one
 First adapter is **Claude Code headless**: `claude -p --output-format stream-json --verbose`.
 - The prompt is sent on stdin, so large diffs never hit argv limits.
 - `--resume <session_id>` is used for follow-up questions.
-- The session's working directory is the local checkout when one is configured, otherwise a scratch dir.
+- The session's working directory is always a scratch dir revu made, never the reviewer's clone. With a local
+  checkout (4e), revu copies the project as of the PR's head commit into it (see §7.1, *What the agent can run*).
 - Stdout JSON lines are mapped to `AgentEvent`s. When the UI cancels (drops the stream), the child process is killed.
 
 Later, a second adapter could call the Claude Messages API directly over raw HTTP,
@@ -318,14 +319,50 @@ no second, weaker setup.
   `git diff --no-index <any file> /dev/null` and `git blame --contents <file>` read files outside the checkout,
   and `-C`, `--git-dir` and `--work-tree` point git somewhere else.
 - Instead, revu runs git itself, with fixed arguments, and writes the results into the scratch dir for the agent to read:
-  the PR's diff, `git log` of its commits, and `git blame` of the changed files.
+  the project's files as of the PR's head commit and `git log` of its commits (`git blame` may come later: #137).
+  This is the `Checkout` port, and its adapter `adapter/git/`. It reads commits only (`ls-tree`, `cat-file --batch`,
+  `log`), never the working tree, so nothing uncommitted reaches the agent, and no filter or diff driver runs.
   Branch names, `.gitattributes` and the checkout's contents come from the PR author, so every call is pinned down:
   - Revisions are only validated `CommitSha` values, passed after `--end-of-options`; never branch names
     (a branch can be called `--output=…`).
-  - `--no-ext-diff --no-textconv`, so `.gitattributes` can't pick a diff driver that runs a program.
+  - On a command that diffs (none yet), `--no-ext-diff --no-textconv`, so `.gitattributes` can't pick a diff
+    driver that runs a program.
   - `-c core.fsmonitor=false -c core.hooksPath=/dev/null`, so no configured helper or hook runs.
   - git starts with every `GIT_*` variable removed (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_CONFIG_*`, …),
-    so the environment can't point it elsewhere or add config.
+    so the environment can't point it elsewhere or add config: from an empty environment plus `PATH`, the home
+    and config folders (for the reviewer's own git config) and the temporary folder.
+  - `-c log.showSignature=false`, so no signature is checked with a program, and `-c safe.bareRepository=explicit`,
+    so git never takes a folder the PR wrote for a repository of its own. That also refuses a bare clone
+    (a mirror, say) as the reviewer's folder, since it's found from the folder rather than named: to be settled
+    when part 3 adds the setting, by naming the git folder explicitly or by saying a bare clone isn't supported.
+  - `GIT_NO_REPLACE_OBJECTS=1`, so a replacement ref (`refs/replace/`, which a mirror clone brings) can't change
+    what a commit appears to hold.
+  - **Offline** (#19): in a partial clone, git fetches missing objects on its own. `-c protocol.allow=never` and
+    an empty `GIT_ALLOW_PROTOCOL` refuse every transport (the variable outranks every `protocol.*` setting, the
+    reviewer's own config included), and `GIT_NO_LAZY_FETCH=1` keeps git from trying. They don't all hold
+    alone: a `protocol.<name>.allow=always` in the reviewer's config beats `protocol.allow=never`, and a git that
+    doesn't know `GIT_NO_LAZY_FETCH` ignores it. `GIT_ALLOW_PROTOCOL` covers both, so it isn't redundant.
+    A missing object, a file in a blobless clone or a folder in a treeless one,
+    is then an error revu reports; it never fetches. Tests read `--filter=blob:none` and `--filter=tree:0` clones,
+    with and without `GIT_NO_LAZY_FETCH` and with a config that allows the transport, and check nothing was fetched.
+  - A shallow clone's history stops where it was cut, and git doesn't fill it: the log of the PR's commits is then
+    marked as possibly incomplete. It may stop short, or, when the base's side was cut above where the two
+    met, list commits that aren't the PR's (a test shows both).
+  - The log is read as git writes it, a field at a time: at most 256 bytes of an author's name and 64 KiB of a
+    message are kept (counted again once made text, as each byte that isn't UTF-8 becomes three), and the commit
+    is marked as cut. The log stops there, marked as having more: git stores messages of any size, and a few
+    hundred kilobytes of objects can hold gigabytes of them, which reading on would mean reading.
+  - git loads a commit whole to read any of it, so the PR's head and base are refused when larger than 1 MiB,
+    sized from the object's header alone. GitHub refuses a 256 MiB commit ("non-blob object size limit exceeded",
+    seen in a push to a sandbox); its exact limit isn't known, so a commit between the two can still be large,
+    and git holds it while listing the log.
+  - Listing a commit's tree counts its folders against the limit, so a tree of nested folders and no file
+    (a few kilobytes that unfold into billions of paths) stops at the limit at once.
+  - No path longer than 4,096 bytes is read, and no more than one path's worth of git's output is held at a
+    time: git nests folders thousands deep with names of any length, so a few megabytes of objects would
+    otherwise list as gigabytes of paths. Such a commit is refused as a whole, without naming the path.
+  - A commit git can't open or read is an error, not a missing commit, so revu doesn't suggest a fetch that
+    wouldn't help.
 - So nothing that builds or runs project code (`cargo`, `npm`, `make`, test runners, build scripts) can run either.
 - **`gh` is not available to the agent.** It would give it the user's GitHub identity and a way to post.
   revu fetches PR data itself and passes it in the prompt, or writes it to the scratch dir.

@@ -114,7 +114,8 @@ Claude asks the owner first.
       data with tags of their own, and `A`, which opens the question line with the line attached; checked
       live
 - [ ] 4e local checkouts in config (a section of its own, `config/checkouts.rs`); revu runs git itself,
-      offline (#19)
+      offline (#19), and copies the project as of the PR's head commit into the agent's folder. Done: the
+      `Checkout` port and its git adapter, offline. Left: the copy, the config section, a live check
 - [x] review guide: how the agent reviews (a checklist by what the diff touches, a threat model, severities,
       the full review's format and verdicts), compiled into the system prompt on every turn; it names no
       agent, so it serves any adapter
