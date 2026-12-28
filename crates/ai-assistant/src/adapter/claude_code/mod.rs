@@ -18,14 +18,12 @@
 
 mod command;
 mod events;
-mod workdir;
 
-use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -34,7 +32,7 @@ use tokio::sync::{OnceCell, mpsc};
 use tokio::time::{Instant, sleep_until, timeout};
 
 use self::events::Line;
-use self::workdir::SessionDir;
+use super::workdir::{SessionDir, Sessions};
 use crate::domain::{AgentEvent, AgentTurn, AssistError, SessionId};
 use crate::port::outbound::ReviewAgent;
 
@@ -83,10 +81,9 @@ struct Inner {
     parent_env: Vec<(OsString, OsString)>,
     /// Set once `claude` passed the check: it has every option revu needs.
     checked: OnceCell<()>,
-    /// Each session's working directory: a follow-up runs where its
-    /// session began, as `claude --resume` looks for it there. Removing a
-    /// session lets its folder go once no turn holds it.
-    sessions: Mutex<HashMap<String, Arc<SessionDir>>>,
+    /// Each session's working directory: `claude --resume` looks for the
+    /// session there.
+    sessions: Sessions,
 }
 
 impl std::fmt::Debug for ClaudeCode {
@@ -107,7 +104,7 @@ impl ClaudeCode {
                 limits,
                 parent_env: std::env::vars_os().collect(),
                 checked: OnceCell::new(),
-                sessions: Mutex::new(HashMap::new()),
+                sessions: Sessions::default(),
             }),
         }
     }
@@ -128,38 +125,16 @@ impl ReviewAgent for ClaudeCode {
     fn run(&self, turn: AgentTurn) -> Result<mpsc::Receiver<AgentEvent>, AssistError> {
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| AssistError::Start("no async runtime".into()))?;
-        let dir = match &turn.resume {
-            Some(id) => self
-                .inner
-                .sessions
-                .lock()
-                .expect("not poisoned")
-                .get(id.as_str())
-                .cloned()
-                .ok_or_else(|| {
-                    AssistError::Start("that conversation is gone: start a new one.".into())
-                })?,
-            None => Arc::new(
-                SessionDir::create(self.inner.claude_config().as_deref())
-                    .map_err(|e| AssistError::Start(format!("no working folder: {e}")))?,
-            ),
-        };
-        if let Some(files) = &turn.prompt.files {
-            workdir::replace(dir.path(), files)
-                .map_err(|e| AssistError::Start(format!("couldn't write the diffs: {e}")))?;
-        }
+        let dir = self.inner.sessions.open(&turn, || {
+            SessionDir::create(self.inner.claude_config().as_deref())
+        })?;
         let (tx, rx) = mpsc::channel(64);
         runtime.spawn(Arc::clone(&self.inner).turn(turn, dir, tx));
         Ok(rx)
     }
 
     fn close(&self, session: &SessionId) {
-        // Marked under the lock, so a turn's start report can't list it
-        // again in between.
-        let mut sessions = self.inner.sessions.lock().expect("not poisoned");
-        if let Some(dir) = sessions.remove(session.as_str()) {
-            dir.close();
-        }
+        self.inner.sessions.close(session);
     }
 }
 
@@ -481,15 +456,7 @@ impl Inner {
                         )
                     })?;
                 *started = true;
-                // One id per folder, the latest: should a resumed session
-                // come back under a new id, closing that one frees it.
-                // A session closed while this turn ran stays closed: its
-                // folder goes when the turn ends.
-                let mut sessions = self.sessions.lock().expect("not poisoned");
-                sessions.retain(|_, held| !Arc::ptr_eq(held, dir));
-                if !dir.is_closed() {
-                    sessions.insert(id.as_str().to_owned(), Arc::clone(dir));
-                }
+                self.sessions.started(&id, dir);
                 Ok(AgentEvent::Started(id))
             }
             Line::Text(text) => Ok(AgentEvent::Text(text)),
