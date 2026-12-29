@@ -137,9 +137,9 @@ Claude asks the owner first.
       says so where the agent is chosen and before the first turn. Each live run asks the owner first, as in
       Phase 4. In small steps:
   - [x] the design, after checking what Devin allows (ARCHITECTURE §7.2)
-  - [ ] what any agent's program takes, out of Claude Code's adapter: the session folders, then starting a
+  - [x] what any agent's program takes, out of Claude Code's adapter: the session folders, then starting a
         program and following it
-  - [ ] spending in the unit each agent reports: dollars, or ACUs
+  - [x] spending in the unit each agent reports: dollars, or ACUs
   - [ ] how `devin` is started: its settings, environment and folders
   - [ ] the conversation with it: opening it read-only, and only if no plugin adds hooks or servers; what it
         may read, its cap
