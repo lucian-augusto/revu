@@ -363,6 +363,28 @@ no second, weaker setup.
     otherwise list as gigabytes of paths. Such a commit is refused as a whole, without naming the path.
   - A commit git can't open or read is an error, not a missing commit, so revu doesn't suggest a fetch that
     wouldn't help.
+- **The copy** (`copy_project`, rules in `domain/project.rs`). Every path is the PR author's, so a path is copied
+  only once each part is safe to create on Linux, macOS and Windows. Refused, and listed in the manifest, cleaned:
+  - parts that are empty, `.` or `..`, and a path that isn't UTF-8;
+  - any part naming `.git`: in any case, with dots or spaces after it (Windows drops them), or as Windows' short
+    name `GIT~1`, so the copy can never hold git config or hooks;
+  - control characters, characters that hide (a `.g`, a zero-width joiner and `it` is `.git` on HFS+), and the ones
+    Windows forbids (`\ : * ? " < > |`, which also rules out `C:` and NTFS streams);
+  - parts ending with a dot or a space, device names Windows reserves (`CON`, `nul.txt`, `COM1`, `LPT¹`), parts
+    over 255 bytes;
+  - two paths that are one where case is ignored (folded fully: `ſ` is `s`, `ß` is `ss`), or a file where another
+    path needs a folder: the first wins. Two Unicode forms of one name (`é` as one character or two) are left to
+    the disk, which alone knows its rules: each file is created only if it isn't there.
+  - instructions or settings an agent may load from the folders it reads: `CLAUDE.md`, `CLAUDE.local.md` and
+    `.mcp.json` at any depth and in any case, and anything in a `.claude` folder. In the copy they'd be the PR
+    author's instructions to the agent; the diff still shows any change to them.
+  Links and submodules are listed, never copied. A file over the limit for one file (1 MiB by default), past the
+  limit for all (50 MB), or binary (a NUL in its first 8,000 bytes) is left out and listed; the copy goes on.
+  Binaries are found only once read and don't count against the total: up to twice the total is read, and the
+  total is kept to as files are. Only
+  the files the plan keeps are read, at the size the tree gave: git answering with another size is an error.
+  The manifest and the pull request's commits are written for the agent beside the files; a log that can't be
+  listed (a shallow clone without the base) says why in its place, and the files are still copied.
 - So nothing that builds or runs project code (`cargo`, `npm`, `make`, test runners, build scripts) can run either.
 - **`gh` is not available to the agent.** It would give it the user's GitHub identity and a way to post.
   revu fetches PR data itself and passes it in the prompt, or writes it to the scratch dir.
