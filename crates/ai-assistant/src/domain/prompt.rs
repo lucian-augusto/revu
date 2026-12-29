@@ -931,7 +931,7 @@ mod tests {
 
     #[test]
     fn the_guide_stays_small() {
-        // It is sent on every turn: about 2,300 tokens now.
+        // It is sent on every turn: roughly 4,500 tokens now.
         assert!(GUIDE.len() <= 16_000, "{} bytes", GUIDE.len());
     }
 
