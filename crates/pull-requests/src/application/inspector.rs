@@ -1,5 +1,6 @@
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use revu_kernel::PullRequestRef;
@@ -8,14 +9,29 @@ use crate::domain::{Incomplete, PullRequest, PullRequestError, ReviewThread};
 use crate::port::inbound::InspectPullRequest;
 use crate::port::outbound::PullRequestReader;
 
+/// How long the threads' statuses may take, from the start of the load:
+/// they only add to the pull request, so they never hold it up for long.
+const STATUS_LIMIT: Duration = Duration::from_secs(10);
+
 /// Application service: loads a pull request through the reader.
 pub struct PullRequestInspector {
     reader: Arc<dyn PullRequestReader>,
+    status_limit: Duration,
 }
 
 impl PullRequestInspector {
     pub fn new(reader: Arc<dyn PullRequestReader>) -> Self {
-        Self { reader }
+        Self {
+            reader,
+            status_limit: STATUS_LIMIT,
+        }
+    }
+
+    /// Give the threads' statuses `limit` instead of ten seconds.
+    #[cfg(test)]
+    fn with_status_limit(mut self, limit: Duration) -> Self {
+        self.status_limit = limit;
+        self
     }
 }
 
@@ -28,17 +44,38 @@ impl fmt::Debug for PullRequestInspector {
 
 #[async_trait]
 impl InspectPullRequest for PullRequestInspector {
-    /// The five reads are independent, so they run at the same time; the
-    /// first error ends the load.
+    /// The reads are independent, so they run at the same time; the first
+    /// error ends the load at once. The threads' statuses only add to the
+    /// rest: their read never fails the load, it gets ten seconds, and
+    /// without it the threads say they don't know.
     async fn open(&self, id: &PullRequestRef) -> Result<PullRequest, PullRequestError> {
         let reader = &self.reader;
-        let (details, files, reviews, conversation, comments) = futures::try_join!(
+        let statuses = async {
+            let read = tokio::time::timeout(self.status_limit, reader.thread_statuses(id)).await;
+            Ok::<_, PullRequestError>(match read {
+                Ok(Ok(statuses)) => Some(statuses),
+                Ok(Err(error)) => {
+                    tracing::warn!(%id, %error, "threads open without their statuses");
+                    None
+                }
+                Err(_) => {
+                    tracing::warn!(%id, "threads open without their statuses: they took too long");
+                    None
+                }
+            })
+        };
+        let (details, files, reviews, conversation, comments, statuses) = futures::try_join!(
             reader.details(id),
             reader.files(id),
             reader.reviews(id),
             reader.conversation(id),
             reader.review_comments(id),
+            statuses,
         )?;
+        let mut threads = ReviewThread::group(comments.items);
+        if let Some(statuses) = statuses {
+            ReviewThread::mark(&mut threads, &statuses.items);
+        }
         Ok(PullRequest {
             details,
             incomplete: Incomplete {
@@ -50,7 +87,7 @@ impl InspectPullRequest for PullRequestInspector {
             files: files.items,
             reviews: reviews.items,
             conversation: conversation.items,
-            threads: ReviewThread::group(comments.items),
+            threads,
         })
     }
 }
@@ -62,10 +99,12 @@ mod tests {
     use jiff::Timestamp;
     use revu_kernel::{CommitSha, DiffSide, LineAnchor, WebUrl};
 
+    use std::time::Duration;
+
     use super::*;
     use crate::domain::{
         Association, ChangedFile, Comment, FileDiff, FileStatus, Gap, PullRequestDetails,
-        PullRequestState, Review, ReviewComment,
+        PullRequestState, Resolution, Review, ReviewComment, ThreadStatus,
     };
     use crate::port::outbound::Loaded;
 
@@ -90,6 +129,9 @@ mod tests {
         asked: Mutex<Vec<&'static str>>,
         fail_reviews: bool,
         cut_comments: bool,
+        fail_statuses: bool,
+        /// The status read never ends.
+        hang_statuses: bool,
     }
 
     impl FakeReader {
@@ -181,6 +223,74 @@ mod tests {
                 },
             })
         }
+
+        async fn thread_statuses(
+            &self,
+            _: &PullRequestRef,
+        ) -> Result<Loaded<ThreadStatus>, PullRequestError> {
+            self.ask("thread_statuses");
+            if self.hang_statuses {
+                std::future::pending::<()>().await;
+            }
+            if self.fail_statuses {
+                return Err(PullRequestError::RateLimited);
+            }
+            Ok(all(vec![ThreadStatus {
+                first_comment: 1,
+                resolution: Resolution::Resolved { by: "mona".into() },
+                outdated: false,
+                whole_file: false,
+            }]))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_doesnt_wait_for_the_thread_statuses() {
+        let reader = Arc::new(FakeReader {
+            fail_reviews: true,
+            hang_statuses: true,
+            ..Default::default()
+        });
+        let inspector = PullRequestInspector::new(reader);
+        let id = id();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), inspector.open(&id))
+            .await
+            .expect("the error ends the load at once");
+        assert!(
+            matches!(result, Err(PullRequestError::RateLimited)),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn slow_thread_statuses_dont_hold_up_the_pull_request() {
+        let reader = Arc::new(FakeReader {
+            hang_statuses: true,
+            ..Default::default()
+        });
+        let inspector = PullRequestInspector::new(reader).with_status_limit(Duration::ZERO);
+        let id = id();
+        let pr = tokio::time::timeout(Duration::from_secs(5), inspector.open(&id))
+            .await
+            .expect("opens without the statuses")
+            .unwrap();
+        assert_eq!(pr.threads[0].resolution, Resolution::Unknown);
+        assert_eq!(pr.threads[0].outdated, None);
+    }
+
+    #[tokio::test]
+    async fn opens_without_the_thread_statuses() {
+        let reader = Arc::new(FakeReader {
+            fail_statuses: true,
+            ..Default::default()
+        });
+        let pr = PullRequestInspector::new(reader)
+            .open(&id())
+            .await
+            .expect("opens all the same");
+        assert_eq!(pr.threads.len(), 1);
+        assert_eq!(pr.threads[0].resolution, Resolution::Unknown);
+        assert_eq!(pr.threads[0].outdated, None);
     }
 
     #[tokio::test]
@@ -203,13 +313,19 @@ mod tests {
                 "details",
                 "files",
                 "review_comments",
-                "reviews"
+                "reviews",
+                "thread_statuses"
             ]
         );
         assert_eq!(pr.details.id, id());
         assert_eq!(pr.files.len(), 1);
         assert_eq!(pr.threads.len(), 1, "the reply joins its thread");
         assert_eq!(pr.threads[0].comments.len(), 2);
+        assert_eq!(
+            pr.threads[0].resolution,
+            Resolution::Resolved { by: "mona".into() }
+        );
+        assert_eq!(pr.threads[0].outdated, Some(false));
         assert_eq!(
             pr.incomplete,
             Incomplete {
