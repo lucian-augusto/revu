@@ -519,19 +519,16 @@ impl DiffLayout {
                 let fits = Line::from(header.clone()).width()
                     + marks.iter().map(|m| 3 + m.width()).sum::<usize>()
                     <= width;
-                // A row is cut at the edge: marks that don't fit, an
-                // "unknown" among them, get a row of their own.
-                let mut own_row = vec![Span::raw(format!("{indent}  ")).dark_gray()];
-                for (n, mark) in marks.into_iter().enumerate() {
-                    let row = if fits { &mut header } else { &mut own_row };
-                    if fits || n > 0 {
-                        row.push(Span::raw(" · ").dark_gray());
+                if fits {
+                    for mark in marks {
+                        header.push(Span::raw(" · ").dark_gray());
+                        header.push(mark);
                     }
-                    row.push(mark);
-                }
-                self.rows.push(DiffRow::Text(Line::from(header)));
-                if own_row.len() > 1 {
-                    self.rows.push(DiffRow::Text(Line::from(own_row)));
+                    self.rows.push(DiffRow::Text(Line::from(header)));
+                } else {
+                    self.rows.push(DiffRow::Text(Line::from(header)));
+                    self.rows
+                        .extend(mark_rows(marks, indent, width).map(DiffRow::Text));
                 }
                 for block in markdown::blocks(&comment.body, self.key.3) {
                     self.rows.extend(
@@ -719,6 +716,33 @@ fn thread_marks(thread: &ReviewThread) -> Vec<Span<'static>> {
         Resolution::Open => {}
     }
     marks
+}
+
+/// Marks that don't fit after their header, on rows of their own: a row
+/// is cut at the edge, so a mark that doesn't fit on one starts the next,
+/// and only a mark too wide for a row of its own (a long login) is cut.
+fn mark_rows(
+    marks: Vec<Span<'static>>,
+    indent: &str,
+    width: usize,
+) -> impl Iterator<Item = Line<'static>> {
+    let start = || vec![Span::raw(format!("{indent}  ")).dark_gray()];
+    let mut rows = Vec::new();
+    let mut row = start();
+    for mark in marks {
+        let used = Line::from(row.clone()).width();
+        if row.len() > 1 && used + 3 + mark.width() > width {
+            rows.push(Line::from(std::mem::replace(&mut row, start())));
+        }
+        if row.len() > 1 {
+            row.push(Span::raw(" · ").dark_gray());
+        }
+        row.push(mark);
+    }
+    if row.len() > 1 {
+        rows.push(Line::from(row));
+    }
+    rows.into_iter()
 }
 
 /// "line 12", or "old line 12" for a removed line.
@@ -1118,8 +1142,10 @@ mod tests {
         }
         pr.threads[0].resolution = Resolution::Unknown;
         pr.threads[1].resolution = Resolution::Resolved { by: long.into() };
-        // Resolved too: the reason it's off the diff must still show.
+        // Resolved too, and on the whole file: the reason it's off the diff
+        // and that it's resolved must both still show.
         pr.threads[2].resolution = Resolution::Resolved { by: long.into() };
+        pr.threads[2].whole_file = Some(true);
         let buffer = buffer(&app_with(pr), 80, 40);
         let shown: Vec<String> = (0..buffer.area.height)
             .map(|y| {
@@ -1140,9 +1166,18 @@ mod tests {
         assert!(
             shown
                 .iter()
-                .any(|r| r.contains("│    outdated · ✓ resolved by")),
+                .any(|r| r.contains("│    outdated · on the whole file")),
             "on its own row: {shown:#?}"
         );
+        // Marks that don't fit on that row either start the next one.
+        let resolved_rows = shown
+            .iter()
+            .filter(|r| {
+                r.split('│')
+                    .any(|cell| cell.trim_start().starts_with("✓ resolved by a-login"))
+            })
+            .count();
+        assert_eq!(resolved_rows, 2, "{shown:#?}");
     }
 
     #[test]
