@@ -281,7 +281,7 @@ fn the_commits_are_listed_cleaned() {
         incomplete: false,
     });
     assert_eq!(
-        commits(&log, &sha(BASE)),
+        commits(&log, Some(&sha(BASE))),
         format!(
             "commit {HEAD}\nAuthor: Ann\nDate:   2026-01-01T00:00:00Z\n\n    Fix it\n    \n    The [2Jbody\n\n\
              commit {HEAD}\nAuthor: Ann\nDate:   2026-01-01T00:00:00Z\n\n    Long\n    (cut: longer than revu reads)\n\n\
@@ -293,7 +293,7 @@ fn the_commits_are_listed_cleaned() {
         more: false,
         incomplete: true,
     });
-    let text = commits(&shallow, &sha(BASE));
+    let text = commits(&shallow, Some(&sha(BASE)));
     assert!(text.starts_with("The clone is shallow"), "{text}");
     assert!(text.ends_with("No commits are listed.\n"), "{text}");
 }
@@ -301,7 +301,10 @@ fn the_commits_are_listed_cleaned() {
 #[test]
 fn commits_that_cant_be_listed_say_why() {
     let base = sha(BASE);
-    let text = commits(&Err(CheckoutError::MissingCommit(base.clone())), &base);
+    let text = commits(
+        &Err(CheckoutError::MissingCommit(base.clone())),
+        Some(&base),
+    );
     assert!(
         text.contains(&format!("doesn't have its base commit {BASE}")),
         "{text}"
@@ -310,7 +313,10 @@ fn commits_that_cant_be_listed_say_why() {
         text.contains(&format!("git fetch <remote> {BASE}")),
         "{text}"
     );
-    let text = commits(&Err(CheckoutError::CommitTooLarge(base.clone())), &base);
+    let text = commits(
+        &Err(CheckoutError::CommitTooLarge(base.clone())),
+        Some(&base),
+    );
     assert_eq!(
         text,
         "The pull request's commits aren't listed: Commit 2222222 is larger than 1 MiB (its \
@@ -329,14 +335,14 @@ fn files_an_agent_may_load_as_instructions_are_left_out() {
             file("pkg/.CLAUDE/skills/x/SKILL.md", 1),
             file(".mcp.json", 1),
             file("sub/.MCP.json", 1),
+            // As a disk that ignores case sees them: `ſ` is `s`.
+            file("a/.mcp.j\u{17f}on", 1),
             // Names an agent doesn't load stay.
             file("claude.rs", 1),
             file("CLAUDE.md.bak", 1),
             file("docs/claude/notes.md", 1),
         ]),
         &CopyLimits::default(),
-            // As a disk that ignores case sees them: `ſ` is `s`.
-            file("a/.mcp.j\u{17f}on", 1),
     );
     assert_eq!(
         copied(&plan),
@@ -354,14 +360,14 @@ fn names_a_disk_folds_together_are_copied_once() {
             file("cla\u{17f}s.rs", 1),
             file("stra\u{df}e.txt", 1),
             file("strasse.txt", 1),
+            // Capital sharp s: lower case first, or it stays one letter.
+            file("STRA\u{1e9e}E.TXT", 1),
             file("\u{212a}elvin", 1),
             file("kelvin", 1),
             file("\u{fb01}le", 1),
             file("FILE", 1),
         ]),
         &CopyLimits::default(),
-            // Capital sharp s: lower case first, or it stays one letter.
-            file("STRA\u{1e9e}E.TXT", 1),
     );
     assert_eq!(
         copied(&folded),

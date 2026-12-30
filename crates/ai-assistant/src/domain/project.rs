@@ -414,7 +414,11 @@ fn size(bytes: u64) -> String {
 /// The pull request's commits as a text for the agent, newest first, or
 /// why they aren't there. Names and messages are the PR author's, cleaned
 /// line by line.
-pub fn commits(log: &Result<Log, CheckoutError>, base: &CommitSha) -> String {
+pub fn commits(log: &Result<Log, CheckoutError>, base: Option<&CommitSha>) -> String {
+    let Some(base) = base else {
+        return "The pull request's commits aren't listed: GitHub didn't give its base commit.\n"
+            .to_owned();
+    };
     let log = match log {
         Ok(log) => log,
         Err(CheckoutError::MissingCommit(missing)) if missing == base => {
