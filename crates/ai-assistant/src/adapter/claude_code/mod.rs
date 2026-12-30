@@ -148,6 +148,11 @@ impl ReviewAgent for ClaudeCode {
             workdir::replace(dir.path(), files)
                 .map_err(|e| AssistError::Start(format!("couldn't write the diffs: {e}")))?;
         }
+        if let Some(project) = &turn.project {
+            super::project_files::write(dir.path(), project).map_err(|e| {
+                AssistError::Start(format!("couldn't write the project's copy: {e}"))
+            })?;
+        }
         let (tx, rx) = mpsc::channel(64);
         runtime.spawn(Arc::clone(&self.inner).turn(turn, dir, tx));
         Ok(rx)

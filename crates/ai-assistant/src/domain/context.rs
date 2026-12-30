@@ -15,6 +15,9 @@ pub struct ReviewContext {
     pub base_branch: String,
     pub head_branch: String,
     pub head: CommitSha,
+    /// The base branch's commit: where the pull request's commits are
+    /// listed from. `None` when GitHub didn't give it.
+    pub base: Option<CommitSha>,
     pub description: String,
     pub files: Vec<ContextFile>,
     /// What people said about it.

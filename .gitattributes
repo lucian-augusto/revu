@@ -1,3 +1,8 @@
 # Compiled into the binary with include_str!: the same bytes on every OS,
 # so a Windows checkout can't add carriage returns to the agent's prompt.
 crates/ai-assistant/src/domain/review_guide.md text eol=lf
+
+# The emoji ZWJ table is checked against Unicode's file byte for byte: the
+# same line breaks on every OS.
+crates/shared/editor/data/emoji-zwj-sequences.txt text eol=lf
+crates/shared/editor/src/zwj_table.rs text eol=lf

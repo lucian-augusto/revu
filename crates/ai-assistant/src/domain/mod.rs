@@ -2,6 +2,7 @@ mod ask;
 mod checkout;
 mod context;
 mod error;
+mod project;
 mod prompt;
 mod session;
 mod spend;
@@ -15,6 +16,10 @@ pub use checkout::{
 };
 pub use context::{ContextFile, Discussion, Missing, Remark, ReviewContext, Thread, ThreadLine};
 pub use error::AssistError;
+pub use project::{
+    CopyLimits, CopyPlan, Left, LeftOut, MAX_LISTED_LEFT_OUT, MAX_PART_BYTES, PathProblem,
+    ProjectCopy, ProjectFile, ProjectPath, commits, is_binary, manifest, plan,
+};
 pub use prompt::{
     AgentTurn, MAX_INLINE_DIFF_BYTES, Nonce, NonceError, Prompt, PromptError, PromptPolicy,
     ScratchFile,

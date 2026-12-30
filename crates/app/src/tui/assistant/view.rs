@@ -205,6 +205,17 @@ pub fn transcript_rows(session: &AgentSession, width: usize) -> Vec<Line<'static
                     );
                 }
             }
+            Entry::Note(note) => {
+                // revu's word, not the agent's: under revu's name.
+                label(&mut rows, &mut speaker, Speaker::Revu);
+                for line in note.lines() {
+                    rows.extend(
+                        quote(" ", &plain(line), width)
+                            .into_iter()
+                            .map(|row| row.yellow()),
+                    );
+                }
+            }
             Entry::Cancelled => {
                 label(&mut rows, &mut speaker, Speaker::Revu);
                 rows.push(Line::default());
@@ -547,15 +558,17 @@ mod tests {
                 detail: hostile::text("«td»"),
             },
         );
+        // revu's note quotes git, which may quote the clone.
+        event(&mut app, AgentEvent::Note(hostile::text("«no»")));
         event(&mut app, AgentEvent::Failed(hostile::text("«fa»")));
         let buffer = buffer(&app);
-        hostile::assert_safe(&buffer, &["«yo»", "«ag»", "«tt»", "«td»", "«fa»"]);
+        hostile::assert_safe(&buffer, &["«yo»", "«ag»", "«tt»", "«td»", "«no»", "«fa»"]);
 
         // The agent's words and the failure sit behind the gutter, on every
         // row (after the panel's border, "│ "); a tool's line behind revu's
         // dot.
         let shown = screen(&app);
-        for marker in ["«yo»", "«ag»", "«fa»"] {
+        for marker in ["«yo»", "«ag»", "«no»", "«fa»"] {
             assert!(
                 shown.contains(&format!("│ │ {marker}")),
                 "{marker}:\n{shown}"

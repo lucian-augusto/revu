@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
 
 use super::*;
-use crate::domain::{Prompt, PromptPolicy, ScratchFile, Spend};
+use crate::domain::{ProjectFile, ProjectPath, Prompt, PromptPolicy, ScratchFile, Spend};
 
 struct Fake {
     dir: TempDir,
@@ -21,6 +21,11 @@ const DONE: &str = r#"{"type":"result","subtype":"success","is_error":false,"num
 /// runner. Still short of the fakes' `sleep 30`, so a process revu didn't
 /// stop is still caught.
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// A time limit for the tests of it: short, but long enough for a fake to
+/// start and record its pid first. macOS checks a new program the first
+/// time it runs, which takes a good part of a second on a busy machine.
+const SHORT: Duration = Duration::from_secs(3);
 
 impl Fake {
     /// A fake whose `--help` lists `help`, and which, when run, records
@@ -39,13 +44,13 @@ impl Fake {
                --help) {on_help};;\n\
                --version) echo '9.9.9 (Claude Code)'; exit 0;;\n\
              esac\n\
+             echo $$ > {log}/pid\n\
              printf '%s\\n' \"$@\" > {log}/args\n\
              env > {log}/env\n\
              pwd -P > {log}/cwd\n\
              cat > {log}/stdin\n\
              cat diff/0001.diff > {log}/diff 2>/dev/null\n\
              find . -type f | sort > {log}/files\n\
-             echo $$ > {log}/pid\n\
              {body}\n"
         );
         // Written here, but put in place by `cp`, so this process never has
@@ -125,6 +130,7 @@ fn turn(resume: Option<&str>) -> AgentTurn {
             },
         },
         resume: resume.map(|id| SessionId::parse(id).unwrap()),
+        project: None,
     }
 }
 
@@ -300,7 +306,7 @@ async fn cancelling_kills_it() {
 async fn it_is_stopped_at_the_time_limit() {
     let fake = Fake::new(&format!("{}exec sleep 30", prints(&[INIT])));
     let limits = Limits {
-        time: Duration::from_millis(500),
+        time: SHORT,
         ..Limits::default()
     };
     let events = collect(fake.agent(limits).run(turn(None)).unwrap()).await;
@@ -496,6 +502,28 @@ async fn a_new_look_at_the_pull_request_replaces_the_diffs() {
 }
 
 #[tokio::test]
+async fn the_projects_copy_is_written_beside_the_diffs_and_replaced_with_them() {
+    let fake = Fake::new(&prints(&[INIT, DONE]));
+    let agent = fake.agent(Limits::default());
+    let mut first = turn(None);
+    first.project = Some(vec![ProjectFile {
+        path: ProjectPath::parse(b"src/main.rs").unwrap(),
+        contents: b"fn main() {}\n".to_vec(),
+        executable: false,
+    }]);
+    collect(agent.run(first).unwrap()).await;
+    assert_eq!(
+        fake.log("files"),
+        "./diff/0001.diff\n./project/src/main.rs\n"
+    );
+    // A new look without a copy leaves none behind.
+    let mut again = turn(Some("s-1"));
+    again.prompt.files = Some(vec![]);
+    collect(agent.run(again).unwrap()).await;
+    assert_eq!(fake.log("files"), "");
+}
+
+#[tokio::test]
 async fn an_exit_without_a_result_says_what_claude_said() {
     let fake = Fake::new(&format!(
         "{}echo 'Not signed in' >&2\nexit 3",
@@ -591,7 +619,7 @@ async fn the_time_limit_covers_a_claude_that_closed_its_output() {
     // waited on that stream without a limit.
     let fake = Fake::new(&format!("{}exec sleep 30 >&-", prints(&[INIT])));
     let limits = Limits {
-        time: Duration::from_millis(500),
+        time: SHORT,
         ..Limits::default()
     };
     let started = Instant::now();
@@ -616,7 +644,7 @@ async fn the_time_limit_holds_while_nobody_reads() {
         prints(&many)
     ));
     let limits = Limits {
-        time: Duration::from_millis(500),
+        time: SHORT,
         ..Limits::default()
     };
     let rx = fake.agent(limits).run(turn(None)).unwrap();

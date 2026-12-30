@@ -30,6 +30,9 @@ pub struct PullRequestDetails {
     pub is_draft: bool,
     /// The branch it merges into.
     pub base_branch: String,
+    /// That branch's commit, as GitHub gives it: `None` if it can't be
+    /// read.
+    pub base_sha: Option<CommitSha>,
     /// The branch it comes from. Named by the PR's author (it can be called
     /// `--output=x`): never pass it to git; use [`Self::head_sha`].
     pub head_branch: String,
@@ -334,6 +337,7 @@ mod tests {
                 is_draft: false,
                 base_branch: "main".into(),
                 head_branch: "limits".into(),
+                base_sha: None,
                 head_sha: CommitSha::new("abc1234").unwrap(),
                 review_decision: Some(ReviewDecision::Approved),
                 ci: None,
