@@ -6,6 +6,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::invisible::{KEYCAP, VS15, VS16, ZWJ, is_keycap_base, is_pictograph, is_skin_tone};
+use crate::zwj::sequence_at;
 
 /// What a unit draws as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,12 +60,13 @@ pub(crate) fn units(text: &str, invisible: fn(char) -> bool) -> Vec<Unit> {
 }
 
 /// One grapheme that holds a line break, a tab or a character shown as a
-/// token, split into units. What belongs to a well-formed emoji stays with
-/// it: a variation selector right after it, a skin tone, and a joiner with
-/// the emoji it joins; a digit, `#` or `*` takes a selector only as a
-/// keycap (1️⃣), with the keycap mark right after. A zero-width mark after a
-/// visible character (an accent) stays with it too. Anything else that
-/// draws nothing becomes a token.
+/// token, split into units. A joiner stays only inside one of Unicode's
+/// recommended emoji ZWJ sequences (👨‍👩‍👧), taken whole. Otherwise, what
+/// belongs to a well-formed emoji stays with it: a variation selector
+/// right after it and a skin tone; a digit, `#` or `*` takes a selector
+/// only as a keycap (1️⃣), with the keycap mark right after. A zero-width
+/// mark after a visible character (an accent) stays with it too. Anything
+/// else that draws nothing becomes a token, a joiner included.
 fn split(
     text: &str,
     start: usize,
@@ -73,26 +75,31 @@ fn split(
     units: &mut Vec<Unit>,
 ) {
     let chars: Vec<(usize, char)> = grapheme.char_indices().collect();
+    let has_joiner = grapheme.contains(ZWJ);
     // Only units of this grapheme can be joined.
     let first = units.len();
-    let mut after_joiner = false;
-    // Whether the character before was a selector that joined its emoji.
-    let mut after_selector = false;
-    for (i, &(offset, c)) in chars.iter().enumerate() {
+    let mut i = 0;
+    while i < chars.len() {
+        let (offset, c) = chars[i];
+        if has_joiner && let Some(n) = sequence_at(grapheme, &chars[i..]) {
+            let end = chars
+                .get(i + n)
+                .map_or(grapheme.len(), |&(offset, _)| offset);
+            units.push(text_unit(text, start + offset, start + end));
+            i += n;
+            continue;
+        }
+        i += 1;
         let (at, end) = (start + offset, start + offset + c.len_utf8());
-        let previous = i.checked_sub(1).map(|p| chars[p].1);
-        let next = chars.get(i + 1).map(|&(_, c)| c);
+        let previous = i.checked_sub(2).map(|p| chars[p].1);
+        let next = chars.get(i).map(|&(_, c)| c);
         let joins_emoji = match c {
             VS15 | VS16 => previous
                 .is_some_and(|p| is_pictograph(p) || (is_keycap_base(p) && next == Some(KEYCAP))),
-            ZWJ => {
-                (previous.is_some_and(|p| is_pictograph(p) || is_skin_tone(p)) || after_selector)
-                    && next.is_some_and(is_pictograph)
-            }
-            c => after_joiner || (is_skin_tone(c) && previous.is_some_and(is_pictograph)),
+            // Outside a recommended sequence, a joiner is shown.
+            ZWJ => false,
+            c => is_skin_tone(c) && previous.is_some_and(is_pictograph),
         };
-        after_joiner = c == ZWJ && joins_emoji;
-        after_selector = c == VS16 && joins_emoji;
         let kind = match c {
             '\n' => Some(Kind::Newline),
             '\t' => Some(Kind::Tab),
@@ -343,6 +350,37 @@ mod tests {
         assert_eq!(shown("a\u{200D}b"), ["a", "⟨U+200D⟩", "b"]);
         assert_eq!(shown("😀\u{200D}"), ["😀", "⟨U+200D⟩"]);
         assert_eq!(shown("😀\u{E0100}"), ["😀", "⟨U+E0100⟩"]);
+    }
+
+    #[test]
+    fn a_joiner_outside_unicodes_sequences_is_a_token() {
+        // #56: any two emoji used to hide the joiner between them.
+        assert_eq!(shown("😀\u{200D}😀"), ["😀", "⟨U+200D⟩", "😀"]);
+        assert_eq!(shown("©\u{200D}©"), ["©", "⟨U+200D⟩", "©"]);
+        // Fully qualified only: 👁️‍🗨️ without its selectors.
+        assert_eq!(shown("👁\u{200D}🗨"), ["👁", "⟨U+200D⟩", "🗨"]);
+        // A real sequence after a made-up joiner stays whole.
+        assert_eq!(
+            shown("😀\u{200D}👨\u{200D}👩\u{200D}👧"),
+            ["😀", "⟨U+200D⟩", "👨\u{200D}👩\u{200D}👧"]
+        );
+        // The longest sequence wins; a joiner past it is shown.
+        assert_eq!(
+            shown("👨\u{200D}👩\u{200D}👧\u{200D}👦\u{200D}😀"),
+            ["👨\u{200D}👩\u{200D}👧\u{200D}👦", "⟨U+200D⟩", "😀"]
+        );
+        // Each joiner in a run is a token of its own.
+        assert_eq!(
+            shown("😀\u{200D}\u{200D}😀"),
+            ["😀", "⟨U+200D⟩", "⟨U+200D⟩", "😀"]
+        );
+    }
+
+    #[test]
+    fn every_recommended_sequence_is_one_unit() {
+        for sequence in crate::zwj_table::SEQUENCES {
+            assert_eq!(shown(sequence), [sequence], "{sequence}");
+        }
     }
 
     #[test]
