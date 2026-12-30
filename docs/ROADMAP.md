@@ -141,7 +141,8 @@ Claude asks the owner first.
         program and following it
   - [ ] spending in the unit each agent reports: dollars, or ACUs
   - [ ] how `devin` is started: its settings, environment and folders
-  - [ ] the conversation with it: opening it read-only, what it may read, its cap
+  - [ ] the conversation with it: opening it read-only, and only if no plugin adds hooks or servers; what it
+        may read, its cap
   - [ ] running it, and telling the reviewer if its login stops being a link
   - [ ] before anyone can choose it: nothing a PR's author writes sets `devin` up. It runs the commands in a
         project's `.devin` folder without asking, so its search for one ends at the session's folder, the

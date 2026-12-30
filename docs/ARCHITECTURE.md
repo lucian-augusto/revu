@@ -276,8 +276,9 @@ its agent (`Agent`), and the service hands it to that agent's adapter. Who choos
 3. The config, for the rest: `[assistant] agent`, Claude Code unless set.
 
 revu never picks another agent by itself, say because one isn't installed: either sends the pull request's text to its
-maker's servers. So the *Assistant* tab says which agent it is, and whose servers, before the first turn with it, and
-the question line is titled with the agent that gets the question.
+maker's servers. So before the first turn with an agent, the *Assistant* tab says which one it is, whose servers they
+are, and that what the company may do with the code, training included, depends on the reviewer's plan there. The
+question line is titled with the agent that gets the question.
 
 **Two agents on one pull request.** Each has a conversation of its own there, with its own session, folder, cap and
 cost, and sees nothing of the other's. Choosing an agent shows its conversation and leaves the other as it is, a
@@ -497,8 +498,8 @@ network. Against what revu promises:
 
 | revu's rule | Cloud session (API v3) | Local agent |
 |---|---|---|
-| It can't post, push or open a PR | Only under a *security profile* an organization's admin sets up, and attaching one takes a key that may also edit them | It has no tool for it |
-| It runs nothing, and reads only what revu gave it | A shell, a network, and the repositories Devin is connected to | Three read tools: revu answers each use, and stops the turn if one didn't ask. It would run commands a project sets, so revu leaves it none to find |
+| It can't post, push or open a PR | Only under a *security profile* an organization's admin sets up, and attaching one takes a key that may also edit them | It has no tool for it, and revu doesn't go on with a plugin that could add one (below) |
+| It runs nothing, and reads only what revu gave it | A shell, a network, and the repositories Devin is connected to | Three read tools: revu answers each use, and stops the turn if one didn't ask. It would run commands a project sets, so revu leaves it none to find. An organization's own plugin can still run one as the session opens (below) |
 | Spending is capped per turn | Per session, in whole ACUs, with no documented way to raise it and continue | It reports its total after each step, and revu stops it |
 | Closing a conversation deletes it from this machine | It's never on this machine: it stays in Cognition's cloud, where the API can end or archive it but not delete it | It's in one folder, which revu removes. What Cognition keeps is another matter (below) |
 | revu keeps no key | An API key, for revu to store | Its own login (`devin auth login`) |
@@ -537,7 +538,8 @@ answers:
 - The rest is off three times: by the mode (`ask` has only tools that read, by Devin's docs), by name
   (`disabled_tools`), and by deny rules for commands, edits, fetches, searches and MCP. The usual places of secrets are
   denied by name too, as in §7.1. Turning tools off by name leaves the ones that list and call MCP servers, and
-  `read_page_content`: they have nothing to reach, and using one stops the turn.
+  `read_page_content`. They have nothing to reach, as revu brings no server and doesn't go on with a plugin that does
+  (below), and using one stops the turn.
 - One thing is weaker than with Claude Code: `devin` doesn't report its tools at the start. A tool a later version
   adds is found when it's first used, not before.
 
@@ -559,10 +561,20 @@ their Devin account: a personal `AGENTS.md` doesn't belong in a review. What the
     docs say some rules are picked up later, from the folders the agent opens files in. So the copy leaves out every
     `.devin` folder, at any depth and in any case, as it does Claude Code's files (§7.1).
   - Before each start the adapter looks for one anywhere in `work/`, and doesn't start `devin` if it finds it, however
-    it got there.
+    it got there. revu's own files can't be the cause: diffs are numbered (`diff/0001.diff`) and the others have fixed
+    names, so a pull request that changes `.devin/config.json` is reviewed like any other.
 - **Other tools' files** (`AGENTS.md`, `.claude`, `.cursor`, `.mcp.json`…) aren't taken: revu's settings turn those
   imports off, and a project's `.devin/config.json` can't turn them back on (seen). The copy leaves out `AGENTS.md` and
   its variants too, should a later `devin` take them anyway.
+- **An organization's plugins** load whatever the reviewer's settings say, by Devin's docs. One can bring what the rest
+  of this section keeps out: hooks, which are commands and can approve a tool's use, and MCP servers, which are tools.
+  - As a session opens or resumes, `devin` reports each plugin and what it brings, before its reply (seen, with a plugin
+    installed by hand). revu sends a message only after that report, and only if every plugin in it brings nothing but
+    rules and skills. Otherwise it stops there and names the plugin. No report stops it too.
+  - By then the plugin's hook for the session's start has run, even if revu stops `devin` at once, and its server may
+    have started (seen). They are the organization's own, and run in all of its members' sessions. But the agent hasn't
+    been given the pull request, so nothing in it can make use of them.
+  - So a reviewer whose organization requires such a plugin can't use Devin in revu.
 - **Its login** is a link to the reviewer's `credentials.toml`. revu never reads or copies it, and a crash leaves only
   the link behind. Without one (and without `WINDSURF_API_KEY`) the turn says how to sign in.
   - `devin` doesn't seem to renew it by itself: on the owner's machine the file hasn't changed in two months of use. If
@@ -578,8 +590,8 @@ their Devin account: a personal `AGENTS.md` doesn't belong in a review. What the
 closing a conversation deletes nothing there. Its [security page](https://docs.devin.ai/admin/security), read on
 2026-12-30, says it keeps what Devin processed for as long as the customer relationship lasts, unless the customer
 specifies otherwise. By default it may also train on it: a paid plan can turn that off, and an Enterprise customer has
-to agree to it first. The page doesn't say whether the local agent differs. With Claude Code the same goes for
-Anthropic, under its own terms.
+to agree to it first. The page doesn't say whether the local agent differs. With Claude Code,
+[Anthropic's terms](https://code.claude.com/docs/en/data-usage) apply instead.
 
 **Environment.** Empty but for `PATH`, the user's name, the locale, proxy settings and `WINDSURF_API_KEY`, and what points
 at the folder above. `SHELL` isn't passed, so `devin` doesn't start the reviewer's shell to read its settings.
