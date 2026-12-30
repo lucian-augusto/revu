@@ -3,6 +3,7 @@ use revu_kernel::PullRequestRef;
 
 use crate::domain::{
     ChangedFile, Comment, Gap, PullRequestDetails, PullRequestError, Review, ReviewComment,
+    ThreadStatus,
 };
 
 /// A list as loaded: possibly cut at its limit, possibly with items skipped.
@@ -27,4 +28,10 @@ pub trait PullRequestReader: Send + Sync {
         &self,
         id: &PullRequestRef,
     ) -> Result<Loaded<ReviewComment>, PullRequestError>;
+    /// Whether each inline thread is resolved, and outdated. A pull request
+    /// opens without it: its threads then say they don't know.
+    async fn thread_statuses(
+        &self,
+        id: &PullRequestRef,
+    ) -> Result<Loaded<ThreadStatus>, PullRequestError>;
 }

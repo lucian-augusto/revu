@@ -16,11 +16,11 @@ jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 revu-github = { workspace = true, features = ["test-server"] }
-tokio.workspace = true
 wiremock.workspace = true
 
 [lints]

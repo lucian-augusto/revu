@@ -8,8 +8,8 @@ mod patch;
 mod pull_request;
 
 pub use discussion::{
-    Association, Comment, DELETED_ACCOUNT, Review, ReviewComment, ReviewState, ReviewThread,
-    ReviewerVerdict, Verdict,
+    Association, Comment, DELETED_ACCOUNT, Resolution, Review, ReviewComment, ReviewState,
+    ReviewThread, ReviewerVerdict, ThreadStatus, Verdict,
 };
 pub use error::PullRequestError;
 pub use inbox::{InboxSort, SortColumn, SortDirection};
