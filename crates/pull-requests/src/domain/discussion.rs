@@ -515,8 +515,8 @@ mod tests {
             first_comment,
             resolution,
             outdated,
-            // Thread 5 is on its file.
-            whole_file: first_comment == 5,
+            // Thread 3 is on its file (and outdated: GitHub says both).
+            whole_file: first_comment == 3,
         }
     }
 
@@ -555,7 +555,7 @@ mod tests {
                 (vec![1, 2], resolved, Some(false), Some(false)),
                 (vec![6], Resolution::Unknown, None, None),
                 (vec![4], Resolution::Unknown, None, None),
-                (vec![3], Resolution::Open, Some(true), Some(false)),
+                (vec![3], Resolution::Open, Some(true), Some(true)),
             ]
         );
     }

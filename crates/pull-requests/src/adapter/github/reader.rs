@@ -369,8 +369,11 @@ fn comment_from(dto: CommentDto) -> Option<Comment> {
 }
 
 fn review_comment_from(dto: ReviewCommentDto) -> Option<ReviewComment> {
-    // `line` is null when the comment is outdated or on the whole file.
-    let anchor = dto.line.filter(|line| *line > 0).map(|line| LineAnchor {
+    // `line` is null when the comment is outdated; on the whole file it is
+    // 1, which isn't where the comment is.
+    let on_file = dto.subject_type.as_deref() == Some("file");
+    let line = dto.line.filter(|line| *line > 0 && !on_file);
+    let anchor = line.map(|line| LineAnchor {
         path: dto.path.clone(),
         line,
         side: match dto.side.as_deref() {
@@ -556,6 +559,8 @@ struct ReviewCommentDto {
     path: String,
     line: Option<u32>,
     side: Option<String>,
+    /// `line` or `file`.
+    subject_type: Option<String>,
 }
 
 #[cfg(test)]
@@ -800,6 +805,14 @@ mod tests {
         );
         assert_eq!(anchor(3), None, "line 0 doesn't exist");
         assert_eq!((comments[0].id, comments[0].in_reply_to), (2, Some(1)));
+
+        // GitHub puts a whole-file comment on line 1: it has no line.
+        let mut on_file = comment(json!(1), json!("RIGHT"));
+        on_file["subject_type"] = json!("file");
+        let on_line = comment(json!(1), json!("RIGHT"));
+        let comments = items(json!([on_file, on_line]), review_comment_from);
+        assert_eq!(comments[0].anchor, None, "on the whole file");
+        assert!(comments[1].anchor.is_some());
     }
 
     #[test]
