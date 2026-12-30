@@ -22,6 +22,8 @@
 - Rust 1.88+ (edition 2024)
 - A GitHub token: `revu` uses `$GITHUB_TOKEN`, `$GH_TOKEN` or your [`gh`](https://cli.github.com/) login, in that order
 - Optional, for the AI assistant: [Claude Code](https://code.claude.com) (`claude`) on your `PATH`
+- Optional, for the assistant to read the whole project: `git` 2.24 or later on your `PATH`, and a local
+  clone of the repository (see below)
 
 ## Build and run
 
@@ -78,6 +80,28 @@ turned off:
 [assistant]
 max_cost_per_turn = 2.50
 ```
+
+A full review reads the pull request's diff. To let the assistant read the rest of the project too, name
+your local clone of the repository:
+
+```toml
+[[checkouts]]
+repo = "acme/api"
+path = "~/code/api"
+
+[[checkouts]]
+repo = "acme/web"
+path = "/srv/src/web"    # on Windows, with a drive: 'C:\src\web'
+```
+
+On each full review, `revu` copies the project as of the pull request's head commit into the assistant's
+own folder, and says in the assistant tab where it came from and how much was copied. It reads committed
+files only, from git's objects: nothing uncommitted, nothing outside the repository, and it never runs the
+assistant in your clone. It never fetches: if the clone doesn't have the pull request's commits, it says
+which `git fetch` would add them and the review goes on from the diff. Files an agent could take as
+instructions (`CLAUDE.md`, `.claude/`, `.mcp.json`), links, submodules, binaries and very large files are
+left out and listed for the assistant. Names match GitHub's without regard to case. Bare clones aren't
+supported.
 
 A mistake in the file, such as an unknown key or an invalid name, stops `revu` with a message that says
 where.

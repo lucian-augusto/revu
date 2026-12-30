@@ -26,7 +26,7 @@ query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       title body state isDraft createdAt updatedAt reviewDecision
-      baseRefName headRefName headRefOid authorAssociation
+      baseRefName baseRefOid headRefName headRefOid authorAssociation
       author { login }
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
       mergeQueueEntry { position state }
@@ -185,6 +185,8 @@ fn details_from(
         state,
         is_draft: node.is_draft,
         base_branch: node.base_ref_name,
+        // A base that isn't a commit id is as good as none.
+        base_sha: node.base_ref_oid.and_then(|oid| CommitSha::new(oid).ok()),
         head_branch: node.head_ref_name,
         head_sha: CommitSha::new(node.head_ref_oid).map_err(|e| provider(e.to_string()))?,
         review_decision: node.review_decision.as_deref().and_then(review_decision),
@@ -329,6 +331,10 @@ struct DetailsNode {
     updated_at: Timestamp,
     review_decision: Option<String>,
     base_ref_name: String,
+    /// Optional, as only the project copy uses it: a pull request whose
+    /// base can't be read still opens.
+    #[serde(default)]
+    base_ref_oid: Option<String>,
     head_ref_name: String,
     head_ref_oid: String,
     author_association: String,
@@ -415,6 +421,7 @@ mod tests {
             "updatedAt": "2026-12-01T10:00:00Z",
             "reviewDecision": "CHANGES_REQUESTED",
             "baseRefName": "main",
+            "baseRefOid": "89abcdef0123456789abcdef0123456789abcdef",
             "headRefName": "--output=x",
             "headRefOid": "0123456789abcdef0123456789abcdef01234567",
             "authorAssociation": "FIRST_TIME_CONTRIBUTOR",
@@ -448,6 +455,10 @@ mod tests {
         assert_eq!(
             pr.head_sha.as_str(),
             "0123456789abcdef0123456789abcdef01234567"
+        );
+        assert_eq!(
+            pr.base_sha.as_ref().map(CommitSha::as_str),
+            Some("89abcdef0123456789abcdef0123456789abcdef")
         );
         assert_eq!(pr.updated_at.to_string(), "2026-12-01T10:00:00Z");
     }
@@ -506,6 +517,13 @@ mod tests {
         assert_eq!(pr.state, PullRequestState::Merged);
         assert_eq!(pr.review_decision, None);
         assert_eq!(pr.author, DELETED_ACCOUNT);
+
+        let mut bad_base = details_node();
+        bad_base["baseRefOid"] = json!("--output=x");
+        assert_eq!(details(bad_base).unwrap().base_sha, None);
+        let mut no_base = details_node();
+        no_base.as_object_mut().unwrap().remove("baseRefOid");
+        assert_eq!(details(no_base).unwrap().base_sha, None);
 
         let mut bad_sha = details_node();
         bad_sha["headRefOid"] = json!("../../etc");

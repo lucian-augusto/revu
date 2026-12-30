@@ -124,6 +124,11 @@ impl Sessions {
             replace(dir.path(), files)
                 .map_err(|e| AssistError::Start(format!("couldn't write the diffs: {e}")))?;
         }
+        if let Some(project) = &turn.project {
+            super::project_files::write(dir.path(), project).map_err(|e| {
+                AssistError::Start(format!("couldn't write the project's copy: {e}"))
+            })?;
+        }
         Ok(dir)
     }
 
