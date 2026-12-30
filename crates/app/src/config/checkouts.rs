@@ -7,7 +7,7 @@
 //! path = "~/code/api"
 //! ```
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, bail};
 use revu_kernel::RepoName;
@@ -58,6 +58,13 @@ pub(super) fn read(entries: &[Entry], home: Option<&Path>) -> anyhow::Result<Che
     Ok(Checkouts { clones })
 }
 
+/// How a full path starts, for the message: Windows' need a drive.
+const FULL: &str = if cfg!(windows) {
+    "start it with a drive, as in C:\\, or with ~\\"
+} else {
+    "start it with / or ~/"
+};
+
 /// `text` as a full path: `~` or `~/…` is under `home`, anything else
 /// must already be full. A relative path would depend on where revu was
 /// started.
@@ -74,12 +81,19 @@ fn full_path(text: &str, home: Option<&Path>) -> anyhow::Result<PathBuf> {
             let Some(home) = home else {
                 bail!("{text:?} starts with ~, and your home folder isn't known");
             };
+            // `~//code` is `~/code`, as in a shell: joined as it is, a rest
+            // that starts at a root would replace the home folder.
+            let rest = rest.trim_start_matches(|c| c == '/' || (cfg!(windows) && c == '\\'));
+            let first = Path::new(rest).components().next();
+            if matches!(first, Some(Component::Prefix(_) | Component::RootDir)) {
+                bail!("{text:?} names a drive after ~");
+            }
             home.join(rest)
         }
         None => PathBuf::from(text),
     };
     if !path.is_absolute() {
-        bail!("{text:?} isn't a full path: start it with / or ~/");
+        bail!("{text:?} isn't a full path: {FULL}");
     }
     Ok(path)
 }
@@ -137,10 +151,7 @@ mod tests {
         assert!(err.contains("in [[checkouts]] repo (owner/name)"), "{err}");
         let err = error(&entry("acme/api", "code/api"));
         assert!(err.contains("in [[checkouts]] path for acme/api"), "{err}");
-        assert!(
-            err.contains("isn't a full path: start it with / or ~/"),
-            "{err}"
-        );
+        assert!(err.contains(&format!("isn't a full path: {FULL}")), "{err}");
         // `~user` isn't expanded: it's a relative path.
         assert!(error(&entry("acme/api", "~bob/api")).contains("isn't a full path"));
         let twice = format!("{}{}", entry("acme/api", "~/a"), entry("Acme/API", "~/b"));
@@ -150,7 +161,28 @@ mod tests {
         assert!(err.contains("missing field `path`"), "{err}");
         let err = error("[[checkouts]]\nrepo = \"acme/api\"\npath = \"~/a\"\nbranch = \"main\"\n");
         assert!(err.contains("unknown field `branch`"), "{err}");
+        // A root after `~` stays under the home folder, as in a shell.
+        let home = std::env::temp_dir();
+        let doubled = checkouts(&entry("acme/api", "~//code/api"), Some(&home)).unwrap();
+        assert_eq!(doubled.clones()[0].1, home.join("code/api"));
         let no_home = checkouts(&entry("acme/api", "~/api"), None).unwrap_err();
         assert!(format!("{no_home:#}").contains("your home folder isn't known"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_a_full_path_names_a_drive() {
+        let entry = |path: &str| format!("[[checkouts]]\nrepo = \"acme/api\"\npath = {path:?}\n");
+        let err = error(&entry("/srv/src/web"));
+        assert!(err.contains("start it with a drive, as in C:\\"), "{err}");
+        let home = std::env::temp_dir();
+        let read = checkouts(&entry("~\\code\\api"), Some(&home)).unwrap();
+        assert_eq!(read.clones()[0].1, home.join("code\\api"));
+        for drive in ["~/C:\\x", "~/C:x"] {
+            assert!(
+                error(&entry(drive)).contains("names a drive after ~"),
+                "{drive}"
+            );
+        }
     }
 }

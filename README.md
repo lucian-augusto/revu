@@ -91,7 +91,7 @@ path = "~/code/api"
 
 [[checkouts]]
 repo = "acme/web"
-path = "/srv/src/web"
+path = "/srv/src/web"    # on Windows, with a drive: 'C:\src\web'
 ```
 
 On each full review, `revu` copies the project as of the pull request's head commit into the assistant's
