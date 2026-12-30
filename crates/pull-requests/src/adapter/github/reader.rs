@@ -37,7 +37,8 @@ query($owner: String!, $name: String!, $number: Int!) {
 }";
 
 /// A page of the pull request's inline threads: for each, what REST
-/// doesn't say, and its first comment's id, to find it among REST's.
+/// doesn't say, and its first comment's id, to find it among REST's
+/// (`fullDatabaseId`: `databaseId` is deprecated, as ids outgrew it).
 const THREADS_QUERY: &str = "
 query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
@@ -47,7 +48,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
         nodes {
           isResolved isOutdated
           resolvedBy { login }
-          comments(first: 1) { nodes { databaseId } }
+          comments(first: 1) { nodes { fullDatabaseId } }
         }
       }
     }
@@ -150,12 +151,14 @@ impl PullRequestReader for GithubPullRequests {
             for error in &response.errors {
                 tracing::warn!(%id, %error, "GitHub reported an error with the threads");
             }
-            let page = response
-                .data
-                .repository
-                .and_then(|r| r.pull_request)
-                .ok_or_else(not_found)?
-                .review_threads;
+            let page = match response.data.repository.and_then(|r| r.pull_request) {
+                Some(pull_request) => pull_request.review_threads,
+                None if read > 0 => {
+                    tracing::warn!(%id, "the threads' later pages lost the pull request");
+                    return Ok(loaded(items, true, skipped));
+                }
+                None => return Err(not_found()),
+            };
             skipped += map_items(page.nodes, status_from, &mut items, "reviewThreads");
             after = page
                 .page_info
@@ -179,9 +182,10 @@ fn loaded<T>(items: Vec<T>, cut: bool, skipped: usize) -> Loaded<T> {
     }
 }
 
-/// A thread without its first comment can't be found among REST's.
+/// A thread without its first comment's id can't be found among REST's.
 fn status_from(dto: ThreadDto) -> Option<ThreadStatus> {
-    let first_comment = dto.comments.nodes.first()?.database_id?;
+    let first_comment = dto.comments.nodes.first()?.full_database_id.as_ref()?;
+    let first_comment = first_comment.parse().ok()?;
     let resolution = if dto.is_resolved {
         Resolution::Resolved {
             by: login(dto.resolved_by),
@@ -491,8 +495,9 @@ struct FirstComments {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FirstComment {
-    /// The REST id; null if GitHub can't give it.
-    database_id: Option<u64>,
+    /// The REST id, a `BigInt` GitHub sends as a string; null if it can't
+    /// give it.
+    full_database_id: Option<String>,
 }
 
 #[derive(Deserialize)]

@@ -436,7 +436,8 @@ fn threads(nodes: &[(Option<u64>, Option<&str>, bool)], next: Option<&str>) -> V
                 "isResolved": by.is_some(),
                 "isOutdated": outdated,
                 "resolvedBy": by.map(|login| json!({ "login": login })),
-                "comments": { "nodes": [{ "databaseId": first }] },
+                // `fullDatabaseId` is a BigInt: GitHub sends it as a string.
+                "comments": { "nodes": [{ "fullDatabaseId": first.map(|id| id.to_string()) }] },
             })
         })
         .collect();
@@ -521,7 +522,7 @@ async fn thread_statuses_follow_the_cursor_and_skip_what_they_cant_place() {
     Mock::given(path("/graphql"))
         .and(body_string_contains("reviewThreads"))
         .and(body_partial_json(json!({ "variables": { "after": "c1" } })))
-        .respond_with(ok(threads(&[(Some(7), None, true)], None)))
+        .respond_with(ok(threads(&[(Some(5_013_555_725), None, true)], None)))
         .mount(&server)
         .await;
 
@@ -535,7 +536,7 @@ async fn thread_statuses_follow_the_cursor_and_skip_what_they_cant_place() {
         statuses,
         [
             (1, Resolution::Resolved { by: "mona".into() }, false),
-            (7, Resolution::Open, true),
+            (5_013_555_725, Resolution::Open, true),
         ]
     );
     assert_eq!(
@@ -565,6 +566,27 @@ async fn a_failed_later_page_of_thread_statuses_keeps_the_first() {
     let loaded = adapter.thread_statuses(&acme(42)).await.unwrap();
     assert_eq!(loaded.items.len(), 1);
     assert_eq!(loaded.items[0].first_comment, 1);
+    assert!(loaded.gap.cut, "the rest wasn't read");
+}
+
+#[tokio::test]
+async fn a_later_page_without_the_pull_request_keeps_the_first() {
+    let (server, adapter) = github().await;
+    Mock::given(path("/graphql"))
+        .and(body_partial_json(json!({ "variables": { "after": null } })))
+        .respond_with(ok(threads(&[(Some(1), Some("mona"), false)], Some("c1"))))
+        .mount(&server)
+        .await;
+    Mock::given(path("/graphql"))
+        .and(body_partial_json(json!({ "variables": { "after": "c1" } })))
+        .respond_with(ok(
+            json!({ "data": { "repository": { "pullRequest": null } } }),
+        ))
+        .mount(&server)
+        .await;
+
+    let loaded = adapter.thread_statuses(&acme(42)).await.unwrap();
+    assert_eq!(loaded.items.len(), 1);
     assert!(loaded.gap.cut, "the rest wasn't read");
 }
 

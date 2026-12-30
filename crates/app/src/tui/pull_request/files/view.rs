@@ -511,10 +511,28 @@ impl DiffLayout {
                     Span::raw(format!(" · {} ago", format::age(comment.created_at, now)))
                         .dark_gray(),
                 ];
-                if i == 0 {
-                    header.extend(thread_marks(thread));
+                let marks = if i == 0 {
+                    thread_marks(thread)
+                } else {
+                    Vec::new()
+                };
+                let fits = Line::from(header.clone()).width()
+                    + marks.iter().map(|m| 3 + m.width()).sum::<usize>()
+                    <= width;
+                // A row is cut at the edge: marks that don't fit, an
+                // "unknown" among them, get a row of their own.
+                let mut own_row = vec![Span::raw(format!("{indent}  ")).dark_gray()];
+                for (n, mark) in marks.into_iter().enumerate() {
+                    let row = if fits { &mut header } else { &mut own_row };
+                    if fits || n > 0 {
+                        row.push(Span::raw(" · ").dark_gray());
+                    }
+                    row.push(mark);
                 }
                 self.rows.push(DiffRow::Text(Line::from(header)));
+                if own_row.len() > 1 {
+                    self.rows.push(DiffRow::Text(Line::from(own_row)));
+                }
                 for block in markdown::blocks(&comment.body, self.key.3) {
                     self.rows.extend(
                         markdown::rows(indent, &block, width)
@@ -677,23 +695,22 @@ fn orphan_rows(drafts: &[&DraftComment], commit: &CommitSha, width: usize) -> Ve
     rows
 }
 
-/// What the host says about a thread, after its first comment's header:
+/// What the host says about a thread, for its first comment's header:
 /// who resolved it (anyone who can push, the pull request's author too, so
 /// it's shown, never hidden), or that it couldn't say; and, off the diff's
 /// lines, whether it's outdated or on the whole file.
 fn thread_marks(thread: &ReviewThread) -> Vec<Span<'static>> {
     let mut marks = match &thread.resolution {
-        Resolution::Resolved { by } => vec![
-            Span::raw(" · ").dark_gray(),
-            Span::raw(format!("✓ resolved by {}", plain(by))).green(),
-        ],
-        Resolution::Unknown => vec![Span::raw(" · resolution unknown").dark_gray()],
+        Resolution::Resolved { by } => {
+            vec![Span::raw(format!("✓ resolved by {}", plain(by))).green()]
+        }
+        Resolution::Unknown => vec![Span::raw("resolution unknown").dark_gray()],
         Resolution::Open => Vec::new(),
     };
     if thread.anchor.is_none() {
         match thread.outdated {
-            Some(true) => marks.push(Span::raw(" · outdated").dark_gray()),
-            Some(false) => marks.push(Span::raw(" · on the whole file").dark_gray()),
+            Some(true) => marks.push(Span::raw("outdated").dark_gray()),
+            Some(false) => marks.push(Span::raw("on the whole file").dark_gray()),
             None => {}
         }
     }
@@ -1082,6 +1099,42 @@ mod tests {
             "{rows:#?}"
         );
         assert!(!row("cy (member)").contains("resolved"), "open: {rows:#?}");
+    }
+
+    /// A text row is cut at the edge: marks that don't fit after the header
+    /// get a row of their own, so "unknown" never looks open.
+    #[test]
+    fn marks_that_dont_fit_get_their_own_row() {
+        use revu_pull_requests::domain::Resolution;
+
+        let long = "a-login-thirty-nine-characters-long-xyz";
+        let mut pr = fixtures::with_comments(42);
+        for thread in &mut pr.threads {
+            thread.comments[0].author = long.into();
+        }
+        pr.threads[0].resolution = Resolution::Unknown;
+        pr.threads[1].resolution = Resolution::Resolved { by: long.into() };
+        let buffer = buffer(&app_with(pr), 80, 40);
+        let shown: Vec<String> = (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect()
+            })
+            .collect();
+        assert!(
+            shown.iter().any(|r| r.contains("resolution unknown")),
+            "{shown:#?}"
+        );
+        // The state shows; at this width the login itself is cut.
+        assert!(
+            shown.iter().any(|r| r.contains("✓ resolved by a-login")),
+            "{shown:#?}"
+        );
+        assert!(
+            shown.iter().any(|r| r.contains("│    outdated ")),
+            "on its own row: {shown:#?}"
+        );
     }
 
     #[test]

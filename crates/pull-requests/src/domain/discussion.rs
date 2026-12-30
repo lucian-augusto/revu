@@ -269,9 +269,10 @@ impl ReviewThread {
     }
 
     /// Each thread with what `statuses` say about it, found by its first
-    /// comment's id. A thread whose first comment the host lists is missing
-    /// here (deleted, or past the last page) starts at a reply instead, so
-    /// no status finds it and it stays [`Resolution::Unknown`].
+    /// comment's id; a thread no status names stays [`Resolution::Unknown`].
+    /// When a thread's first comment is missing here (deleted, or past the
+    /// last page), each reply starts a thread of its own: one the host names
+    /// by its surviving first comment gets the status, the rest don't.
     pub fn mark(threads: &mut [ReviewThread], statuses: &[ThreadStatus]) {
         let by_first: HashMap<u64, &ThreadStatus> = statuses
             .iter()

@@ -189,7 +189,7 @@ Rules:
 | Details | GraphQL `repository{pullRequest(number)}`: the only API with `reviewDecision`; plus the head commit's `statusCheckRollup` for the CI status on the Summary, and `mergeQueueEntry` (the queue's own checks aren't in that rollup) |
 | Files + patches | `GET /repos/{o}/{r}/pulls/{n}/files` (up to GitHub's cap of 3,000) |
 | Inline comments | `GET /repos/{o}/{r}/pulls/{n}/comments` (up to 1,000) |
-| Thread status | GraphQL `pullRequest{reviewThreads}` (REST doesn't say): `isResolved`, `resolvedBy`, `isOutdated` and the first comment's `databaseId`, which finds the thread among the inline comments; 100 a page by cursor (up to 1,000). Read beside the other reads; if it fails, the pull request still opens and its threads say "resolution unknown" |
+| Thread status | GraphQL `pullRequest{reviewThreads}` (REST doesn't say): `isResolved`, `resolvedBy`, `isOutdated` and the first comment's `fullDatabaseId` (a string; `databaseId` is deprecated), which finds the thread among the inline comments; 100 a page by cursor (up to 1,000). Read beside the other reads, for at most 10 s; if it fails or takes longer, the pull request still opens and its threads say "resolution unknown"; a later page that fails keeps the earlier ones |
 | Conversation | `GET /repos/{o}/{r}/issues/{n}/comments` (up to 1,000) |
 | Reviews | `GET /repos/{o}/{r}/pulls/{n}/reviews` (up to 1,000) |
 | Submit review | `POST /repos/{o}/{r}/pulls/{n}/reviews` `{commit_id, event, body, comments[{path,line,side,body}]}` |

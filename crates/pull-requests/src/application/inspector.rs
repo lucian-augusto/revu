@@ -1,5 +1,6 @@
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use revu_kernel::PullRequestRef;
@@ -8,14 +9,28 @@ use crate::domain::{Incomplete, PullRequest, PullRequestError, ReviewThread};
 use crate::port::inbound::InspectPullRequest;
 use crate::port::outbound::PullRequestReader;
 
+/// How long the threads' statuses may take, from the start of the load:
+/// they only add to the pull request, so they never hold it up for long.
+const STATUS_LIMIT: Duration = Duration::from_secs(10);
+
 /// Application service: loads a pull request through the reader.
 pub struct PullRequestInspector {
     reader: Arc<dyn PullRequestReader>,
+    status_limit: Duration,
 }
 
 impl PullRequestInspector {
     pub fn new(reader: Arc<dyn PullRequestReader>) -> Self {
-        Self { reader }
+        Self {
+            reader,
+            status_limit: STATUS_LIMIT,
+        }
+    }
+
+    /// Give the threads' statuses `limit` instead of ten seconds.
+    pub fn with_status_limit(mut self, limit: Duration) -> Self {
+        self.status_limit = limit;
+        self
     }
 }
 
@@ -30,11 +45,24 @@ impl fmt::Debug for PullRequestInspector {
 impl InspectPullRequest for PullRequestInspector {
     /// The reads are independent, so they run at the same time; the first
     /// error ends the load at once. The threads' statuses only add to the
-    /// rest: their read never fails the load, and without them the threads
-    /// say they don't know.
+    /// rest: their read never fails the load, it gets ten seconds, and
+    /// without it the threads say they don't know.
     async fn open(&self, id: &PullRequestRef) -> Result<PullRequest, PullRequestError> {
         let reader = &self.reader;
-        let statuses = async { Ok::<_, PullRequestError>(reader.thread_statuses(id).await) };
+        let statuses = async {
+            let read = tokio::time::timeout(self.status_limit, reader.thread_statuses(id)).await;
+            Ok::<_, PullRequestError>(match read {
+                Ok(Ok(statuses)) => Some(statuses),
+                Ok(Err(error)) => {
+                    tracing::warn!(%id, %error, "threads open without their statuses");
+                    None
+                }
+                Err(_) => {
+                    tracing::warn!(%id, "threads open without their statuses: they took too long");
+                    None
+                }
+            })
+        };
         let (details, files, reviews, conversation, comments, statuses) = futures::try_join!(
             reader.details(id),
             reader.files(id),
@@ -44,9 +72,8 @@ impl InspectPullRequest for PullRequestInspector {
             statuses,
         )?;
         let mut threads = ReviewThread::group(comments.items);
-        match statuses {
-            Ok(statuses) => ReviewThread::mark(&mut threads, &statuses.items),
-            Err(error) => tracing::warn!(%id, %error, "threads open without their statuses"),
+        if let Some(statuses) = statuses {
+            ReviewThread::mark(&mut threads, &statuses.items);
         }
         Ok(PullRequest {
             details,
@@ -70,6 +97,8 @@ mod tests {
 
     use jiff::Timestamp;
     use revu_kernel::{CommitSha, DiffSide, LineAnchor, WebUrl};
+
+    use std::time::Duration;
 
     use super::*;
     use crate::domain::{
@@ -228,6 +257,22 @@ mod tests {
             matches!(result, Err(PullRequestError::RateLimited)),
             "{result:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn slow_thread_statuses_dont_hold_up_the_pull_request() {
+        let reader = Arc::new(FakeReader {
+            hang_statuses: true,
+            ..Default::default()
+        });
+        let inspector = PullRequestInspector::new(reader).with_status_limit(Duration::ZERO);
+        let id = id();
+        let pr = tokio::time::timeout(Duration::from_secs(5), inspector.open(&id))
+            .await
+            .expect("opens without the statuses")
+            .unwrap();
+        assert_eq!(pr.threads[0].resolution, Resolution::Unknown);
+        assert_eq!(pr.threads[0].outdated, None);
     }
 
     #[tokio::test]
