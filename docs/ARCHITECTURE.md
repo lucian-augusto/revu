@@ -393,10 +393,12 @@ no second, weaker setup.
   `project/`, the copy. The copy sits in a folder of its own, so no path of the author's can stand in for one of
   revu's files. Nothing there is overwritten or followed: each folder is made by revu (one already there is used
   only if it is a folder, never a link) and each file is created only if no entry has its name. A file the disk
-  refuses that way (two Unicode forms of a name on APFS, two cases on a disk that ignores case) is listed in
-  `revu/not-written.txt`, unframed like the copy, and the prompt says both are the author's. A copy that fails
-  (no such commit in the clone, a corrupt object) shows as revu's note in the transcript, with the `git fetch`
-  that would help, and the review goes on from the diff. A follow-up keeps the folder as it is.
+  refuses, that way (two Unicode forms of a name on APFS, two cases on a disk that ignores case) or any other (a
+  path past macOS' 1,024 bytes), is listed with the reason in `revu/not-written.txt`, unframed like the copy, and
+  the prompt says both are the author's: one file never costs the whole copy. A copy that fails (no such commit
+  in the clone, a corrupt object) shows as revu's note in the transcript, with the `git fetch` that would help,
+  and the review goes on from the diff. A follow-up keeps the folder as it is. A reviewer who stops the turn
+  stops the agent at once, even while it is quiet; a copy already running finishes in the background, unused.
 - So nothing that builds or runs project code (`cargo`, `npm`, `make`, test runners, build scripts) can run either.
 - **`gh` is not available to the agent.** It would give it the user's GitHub identity and a way to post.
   revu fetches PR data itself and passes it in the prompt, or writes it to the scratch dir.
