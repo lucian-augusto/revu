@@ -8,7 +8,9 @@ use anyhow::Context;
 
 use crate::config::{Assistant, Config, CostCap};
 use revu_ai_assistant::adapter::claude_code::{ClaudeCode, Limits};
+use revu_ai_assistant::adapter::git::GitCheckouts;
 use revu_ai_assistant::application::AssistantService;
+use revu_ai_assistant::domain::CopyLimits;
 use revu_ai_assistant::port::inbound::AssistReview;
 use revu_github::{ChainTokenSource, GithubClient};
 use revu_pull_requests::adapter::GithubPullRequests;
@@ -64,10 +66,16 @@ pub fn wire_with(github: GithubClient, config: Config) -> Services {
     let pull_request = Arc::new(PullRequestInspector::new(pull_requests));
     // `claude` from PATH, checked on the first turn, not now: revu runs
     // without it until the assistant is asked for.
-    let assistant = Arc::new(AssistantService::new(Arc::new(ClaudeCode::new(
-        "claude",
-        limits(&config.assistant),
-    ))));
+    let assistant = Arc::new(
+        AssistantService::new(Arc::new(ClaudeCode::new(
+            "claude",
+            limits(&config.assistant),
+        )))
+        .with_checkouts(
+            Arc::new(GitCheckouts::new(config.checkouts.clones().to_vec())),
+            CopyLimits::default(),
+        ),
+    );
 
     Services {
         inbox,
