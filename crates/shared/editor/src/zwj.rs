@@ -3,12 +3,19 @@
 //! it is a token, so `😀‍😀` can't hide one.
 //!
 //! The list is `zwj_table.rs`, made from Unicode's
-//! `data/emoji-zwj-sequences.txt` by this module's test. For a new Unicode
-//! version, replace that file with the new one from
-//! <https://www.unicode.org/Public/emoji/latest/emoji-zwj-sequences.txt>
-//! and run `UPDATE_ZWJ_TABLE=1 cargo test -p revu-editor zwj`. The test
-//! fails while the table and the file differ, or while the table's Unicode
+//! `data/emoji-zwj-sequences.txt` by this module's test. The test fails
+//! while the table and the file differ, or while the table's Unicode
 //! version isn't the one `unicode-segmentation` splits text by.
+//!
+//! For a new Unicode version:
+//! 1. Bump `unicode-segmentation` to the release that follows it.
+//! 2. Replace the file with the new one from
+//!    <https://www.unicode.org/Public/emoji/latest/emoji-zwj-sequences.txt>.
+//! 3. Run `UPDATE_ZWJ_TABLE=1 cargo test -p revu-editor zwj`. It rewrites
+//!    the table, but the version test still fails this once: the test was
+//!    compiled with the old table.
+//! 4. Run `cargo test -p revu-editor zwj` again, without the variable: it
+//!    now passes.
 
 use std::collections::HashSet;
 use std::sync::OnceLock;

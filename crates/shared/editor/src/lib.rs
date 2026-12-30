@@ -10,7 +10,7 @@
 //! deleted. Emoji built with joiners and variation selectors (❤️, 👩🏽‍💻) are
 //! drawn whole; the same characters out of place are tokens. A joiner is
 //! drawn as part of an emoji only inside one of Unicode's recommended
-//! emoji ZWJ sequences (Unicode 18.0).
+//! emoji ZWJ sequences.
 //!
 //! - [`Editor`]: the text, the cursor and undo; changed with [`Action`]s,
 //!   [`Editor::insert_str`] for pastes, or `Editor::handle_key` for
