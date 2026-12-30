@@ -62,6 +62,9 @@ pub enum AgentEvent {
     },
     /// The turn failed, and why.
     Failed(String),
+    /// revu's own word on the turn, not the agent's: why the project
+    /// wasn't copied, say. The turn goes on.
+    Note(String),
 }
 
 /// One line of the transcript.
@@ -85,6 +88,8 @@ pub enum Entry {
         cost: Option<Cost>,
     },
     Failed(String),
+    /// revu's own word on the turn: see [`AgentEvent::Note`].
+    Note(String),
     /// The reviewer stopped the turn.
     Cancelled,
 }
@@ -218,6 +223,7 @@ impl AgentSession {
                 self.transcript.push(Entry::Failed(why));
                 self.status = Status::Idle;
             }
+            AgentEvent::Note(note) => self.transcript.push(Entry::Note(note)),
         }
     }
 
@@ -271,6 +277,8 @@ mod tests {
         let mut session = AgentSession::new();
         assert_eq!(session.begin(&Ask::FullReview), Ok(None));
         assert_eq!(session.status(), Status::Working);
+        session.apply(AgentEvent::Note("The project wasn't copied.".into()));
+        assert_eq!(session.status(), Status::Working, "a note ends nothing");
         session.apply(AgentEvent::Started(id("s-1")));
         session.apply(AgentEvent::ToolUse {
             tool: "Read".into(),
@@ -287,6 +295,7 @@ mod tests {
             session.transcript(),
             [
                 Entry::You("Review this pull request.".into()),
+                Entry::Note("The project wasn't copied.".into()),
                 Entry::Tool {
                     tool: "Read".into(),
                     detail: "diff/0001.diff".into()

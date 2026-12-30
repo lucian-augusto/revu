@@ -678,6 +678,42 @@ fn a_head_or_base_over_the_limit_is_refused() {
 }
 
 #[test]
+fn a_tag_is_sized_as_the_commit_it_names() {
+    // A tag of a few bytes names a 2 MiB commit: the commit is what
+    // git would load.
+    let repo = Repo::new();
+    let base = repo.commit(&[], None, "base");
+    let huge = commit_with(&repo, &base, None, "m".repeat(2 << 20).as_bytes());
+    let tag = repo.git_in(
+        &repo.dir(),
+        &["mktag"],
+        format!("object {huge}\ntype commit\ntag t\ntagger T <t@example.com> 0 +0000\n\nt\n")
+            .as_bytes(),
+    );
+    assert_eq!(
+        repo.checkout().tree(&sha(&tag), 10).map(|_| ()),
+        Err(CheckoutError::CommitTooLarge(sha(&tag)))
+    );
+}
+
+#[test]
+fn a_file_isnt_read_at_a_size_the_tree_didnt_give() {
+    let repo = Repo::new();
+    let blob = repo.blob(b"four");
+    let head = repo.commit(&[("100644", &blob, b"f")], None, "one");
+    let checkout = repo.checkout();
+    let mut entry = checkout.tree(&sha(&head), 10).unwrap().entries.remove(0);
+    entry.size = 3;
+    let read = checkout.read(&sha(&head), &[entry], &mut |_, _| {
+        panic!("read past what was planned")
+    });
+    assert!(
+        matches!(&read, Err(CheckoutError::Git(said)) if said.contains("a size the tree didn't give")),
+        "{read:?}"
+    );
+}
+
+#[test]
 fn a_long_name_comes_back_cut_and_the_log_stops_there() {
     let repo = Repo::new();
     let base = repo.commit(&[], None, "base");

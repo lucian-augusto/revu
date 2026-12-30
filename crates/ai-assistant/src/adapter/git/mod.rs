@@ -32,8 +32,11 @@ use crate::domain::{
 };
 use crate::port::outbound::Checkout;
 
+mod checkouts;
 #[cfg(test)]
 mod tests;
+
+pub use checkouts::GitCheckouts;
 
 /// Config set on every call, ahead of the repository's own.
 const CONFIG: &[&str] = &[
@@ -155,7 +158,9 @@ impl GitCheckout {
         if !self.has_commit(commit)? {
             return Err(CheckoutError::MissingCommit(commit.clone()));
         }
-        let size = self.output(&["cat-file", "-s", "--end-of-options", commit.as_str()])?;
+        // The commit itself: a tag's id would size the tag.
+        let object = format!("{commit}^{{commit}}");
+        let size = self.output(&["cat-file", "-s", "--end-of-options", &object])?;
         if !size.status.success() {
             return Err(CheckoutError::Git(said(&size.stderr)));
         }
@@ -171,6 +176,10 @@ impl GitCheckout {
 }
 
 impl Checkout for GitCheckout {
+    fn location(&self) -> String {
+        self.dir.display().to_string()
+    }
+
     fn has_commit(&self, commit: &CommitSha) -> Result<bool, CheckoutError> {
         let repo = self.output(&["rev-parse", "--git-dir"])?;
         if !repo.status.success() {
@@ -280,15 +289,17 @@ impl Checkout for GitCheckout {
         let mut stdout = BufReader::new(child.stdout.take().expect("piped"));
         let result = read_batch(&mut stdout, commit, entries, each);
         drop(stdout);
-        if result.is_ok() {
-            // Every answer was read, or `each` stopped: how git ends adds
-            // nothing.
+        let refused = matches!(&result, Err(CheckoutError::Git(why)) if why == OTHER_SIZE);
+        if result.is_ok() || refused {
+            // Every answer was read, `each` stopped, or revu did: how git
+            // ends adds nothing.
             let _ = child.kill();
         }
         let _ = writer.join();
         let output = child.wait_with_output();
         match (result, output) {
             (Ok(_), _) => Ok(()),
+            (Err(e), _) if refused => Err(e),
             // git stopped answering: what it said, if anything, tells why.
             (Err(CheckoutError::Git(_) | CheckoutError::Run(_)), Ok(output))
                 if !output.status.success() && !message(&output.stderr).is_empty() =>
@@ -471,6 +482,11 @@ fn entry(record: &[u8]) -> Option<Listed> {
     }))
 }
 
+/// Why revu stopped reading: git gave a file another size than the tree
+/// did. revu chose to stop, so this is the reason, whatever git says of
+/// its broken pipe.
+const OTHER_SIZE: &str = "cat-file said a size the tree didn't give.";
+
 /// `cat-file --batch`'s answers, one per entry: `<id> blob <size>`, the
 /// contents and a line break, or `<id> missing`. `Ok(true)` when all were
 /// read, `Ok(false)` when `each` stopped early.
@@ -500,6 +516,11 @@ fn read_batch(
             }
             [id, "blob", size] if id == entry.id.as_str() => {
                 let size: usize = size.parse().map_err(|_| unexpected("an odd size"))?;
+                // What the tree said is what the caller planned for: never
+                // hold more.
+                if size as u64 != entry.size {
+                    return Err(CheckoutError::Git(OTHER_SIZE.into()));
+                }
                 let mut contents = vec![0; size];
                 let mut end = [0];
                 stdout

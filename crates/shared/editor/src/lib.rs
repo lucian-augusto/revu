@@ -8,7 +8,9 @@
 //! holds another. This one draws each as a marked token, `⟨U+202E⟩`, which
 //! the cursor treats as one character: it can be seen, moved over and
 //! deleted. Emoji built with joiners and variation selectors (❤️, 👩🏽‍💻) are
-//! drawn whole; the same characters out of place are tokens.
+//! drawn whole; the same characters out of place are tokens. A joiner is
+//! drawn as part of an emoji only inside one of Unicode's recommended
+//! emoji ZWJ sequences.
 //!
 //! - [`Editor`]: the text, the cursor and undo; changed with [`Action`]s,
 //!   [`Editor::insert_str`] for pastes, or `Editor::handle_key` for
@@ -38,6 +40,8 @@ mod invisible;
 mod keys;
 mod layout;
 mod view;
+mod zwj;
+mod zwj_table;
 
 pub use action::Action;
 pub use editor::Editor;
