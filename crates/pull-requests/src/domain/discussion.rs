@@ -181,6 +181,8 @@ pub struct ThreadStatus {
     pub resolution: Resolution,
     /// The thread's line no longer exists in the latest diff.
     pub outdated: bool,
+    /// The thread is on the whole file, not on a line.
+    pub whole_file: bool,
 }
 
 /// A first inline comment and its replies, oldest first.
@@ -195,9 +197,12 @@ pub struct ReviewThread {
     /// finds the host's word on it.
     pub resolution: Resolution,
     /// Its line no longer exists in the latest diff; `None` when the host
-    /// didn't say. Tells an outdated thread from one on a whole file, which
-    /// are both not on a line.
+    /// didn't say.
     pub outdated: Option<bool>,
+    /// It's on the whole file, not on a line; `None` when the host didn't
+    /// say. With `outdated`, why a thread isn't on a line: neither is
+    /// guessed from the other.
+    pub whole_file: Option<bool>,
 }
 
 impl ReviewThread {
@@ -232,6 +237,7 @@ impl ReviewThread {
                 comments: vec![comment],
                 resolution: Resolution::Unknown,
                 outdated: None,
+                whole_file: None,
             });
         }
         for reply in replies {
@@ -244,6 +250,7 @@ impl ReviewThread {
                     comments: vec![reply],
                     resolution: Resolution::Unknown,
                     outdated: None,
+                    whole_file: None,
                 }),
             }
         }
@@ -283,6 +290,7 @@ impl ReviewThread {
             if let Some(status) = found {
                 thread.resolution = status.resolution.clone();
                 thread.outdated = Some(status.outdated);
+                thread.whole_file = Some(status.whole_file);
             }
         }
     }
@@ -507,6 +515,8 @@ mod tests {
             first_comment,
             resolution,
             outdated,
+            // Thread 5 is on its file.
+            whole_file: first_comment == 5,
         }
     }
 
@@ -530,20 +540,22 @@ mod tests {
                 status(99, Resolution::Open, false),
             ],
         );
-        let marks: Vec<(Vec<u64>, Resolution, Option<bool>)> = threads
+        // A thread's comment ids, resolution, outdated and whole file.
+        type Mark = (Vec<u64>, Resolution, Option<bool>, Option<bool>);
+        let marks: Vec<Mark> = threads
             .iter()
             .map(|t| {
                 let ids = t.comments.iter().map(|c| c.id).collect();
-                (ids, t.resolution.clone(), t.outdated)
+                (ids, t.resolution.clone(), t.outdated, t.whole_file)
             })
             .collect();
         assert_eq!(
             marks,
             [
-                (vec![1, 2], resolved, Some(false)),
-                (vec![6], Resolution::Unknown, None),
-                (vec![4], Resolution::Unknown, None),
-                (vec![3], Resolution::Open, Some(true)),
+                (vec![1, 2], resolved, Some(false), Some(false)),
+                (vec![6], Resolution::Unknown, None, None),
+                (vec![4], Resolution::Unknown, None, None),
+                (vec![3], Resolution::Open, Some(true), Some(false)),
             ]
         );
     }

@@ -28,7 +28,8 @@ impl PullRequestInspector {
     }
 
     /// Give the threads' statuses `limit` instead of ten seconds.
-    pub fn with_status_limit(mut self, limit: Duration) -> Self {
+    #[cfg(test)]
+    fn with_status_limit(mut self, limit: Duration) -> Self {
         self.status_limit = limit;
         self
     }
@@ -237,6 +238,7 @@ mod tests {
                 first_comment: 1,
                 resolution: Resolution::Resolved { by: "mona".into() },
                 outdated: false,
+                whole_file: false,
             }]))
         }
     }

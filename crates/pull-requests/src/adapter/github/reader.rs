@@ -46,7 +46,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
       reviewThreads(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes {
-          isResolved isOutdated
+          isResolved isOutdated subjectType
           resolvedBy { login }
           comments(first: 1) { nodes { fullDatabaseId } }
         }
@@ -197,6 +197,7 @@ fn status_from(dto: ThreadDto) -> Option<ThreadStatus> {
         first_comment,
         resolution,
         outdated: dto.is_outdated,
+        whole_file: dto.subject_type.as_deref() == Some("FILE"),
     })
 }
 
@@ -482,6 +483,9 @@ struct PageInfo {
 struct ThreadDto {
     is_resolved: bool,
     is_outdated: bool,
+    /// `LINE` or `FILE`; read as text, so a value GitHub adds later reads
+    /// as not on the whole file instead of failing the thread.
+    subject_type: Option<String>,
     /// Null when not resolved, or resolved by a deleted account.
     resolved_by: Option<User>,
     comments: FirstComments,

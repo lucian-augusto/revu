@@ -696,17 +696,19 @@ fn orphan_rows(drafts: &[&DraftComment], commit: &CommitSha, width: usize) -> Ve
 }
 
 /// What the host says about a thread, for its first comment's header:
-/// off the diff's lines, whether it's outdated or on the whole file; then
+/// off the diff's lines, whether it's outdated or on the whole file, each
+/// only when the host says so (never guessed from the other); then
 /// who resolved it (anyone who can push, the pull request's author too, so
 /// it's shown, never hidden), or that it couldn't say. The resolver comes
 /// last, so on a narrow pane only their name is cut.
 fn thread_marks(thread: &ReviewThread) -> Vec<Span<'static>> {
     let mut marks = Vec::new();
     if thread.anchor.is_none() {
-        match thread.outdated {
-            Some(true) => marks.push(Span::raw("outdated").dark_gray()),
-            Some(false) => marks.push(Span::raw("on the whole file").dark_gray()),
-            None => {}
+        if thread.outdated == Some(true) {
+            marks.push(Span::raw("outdated").dark_gray());
+        }
+        if thread.whole_file == Some(true) {
+            marks.push(Span::raw("on the whole file").dark_gray());
         }
     }
     match &thread.resolution {
@@ -1147,7 +1149,15 @@ mod tests {
     fn threads_not_on_a_line_say_why() {
         let mut pr = fixtures::with_comments(42);
         assert!(row_after(&rows(&app_with(pr.clone())), "not on a line").contains("· outdated"));
+        // A line thread whose line REST no longer has, though GraphQL, read
+        // a moment apart, still says it isn't outdated: no reason is made up.
         pr.threads[2].outdated = Some(false);
+        let cy = row_after(&rows(&app_with(pr.clone())), "not on a line");
+        assert!(
+            !cy.contains("whole file") && !cy.contains("outdated"),
+            "{cy}"
+        );
+        pr.threads[2].whole_file = Some(true);
         let shown = rows(&app_with(pr.clone()));
         assert!(
             row_after(&shown, "not on a line").contains("· on the whole file"),
@@ -1155,11 +1165,31 @@ mod tests {
         );
         // GitHub didn't say: neither.
         pr.threads[2].outdated = None;
+        pr.threads[2].whole_file = None;
         let cy = row_after(&rows(&app_with(pr)), "not on a line");
         assert!(
             !cy.contains("outdated") && !cy.contains("whole file"),
             "{cy}"
         );
+    }
+
+    /// `r` brings a new resolution in, though nothing else changed.
+    #[test]
+    fn a_reload_shows_a_new_resolution() {
+        use revu_pull_requests::domain::Resolution;
+
+        let mut pr = fixtures::with_comments(42);
+        let mut app = app_with(pr.clone());
+        assert!(!text(&app).contains("resolved by"));
+        pr.threads[1].resolution = Resolution::Resolved { by: "hubot".into() };
+        update(
+            &mut app,
+            Msg::PullRequestLoaded {
+                id: fixtures::id(42),
+                result: Ok(Box::new(pr)),
+            },
+        );
+        assert!(text(&app).contains("✓ resolved by hubot"), "{}", text(&app));
     }
 
     #[test]

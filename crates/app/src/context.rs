@@ -210,6 +210,7 @@ mod tests {
             ReviewThread {
                 resolution: Resolution::Unknown,
                 outdated: None,
+                whole_file: None,
                 path: "src/limits.rs".into(),
                 anchor: inline(
                     1,
@@ -235,6 +236,7 @@ mod tests {
             ReviewThread {
                 resolution: Resolution::Unknown,
                 outdated: None,
+                whole_file: None,
                 path: "src/limits.rs".into(),
                 anchor: inline(
                     3,
@@ -250,6 +252,7 @@ mod tests {
             ReviewThread {
                 resolution: Resolution::Unknown,
                 outdated: None,
+                whole_file: None,
                 path: "src/old.rs".into(),
                 anchor: None,
                 comments: vec![inline(4, None, "octo", "Old.", "src/old.rs", None)],
