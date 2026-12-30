@@ -306,7 +306,9 @@ fn commits_that_cant_be_listed_say_why() {
         Some(&base),
     );
     assert!(
-        text.contains(&format!("doesn't have its base commit {BASE}")),
+        text.contains(&format!(
+            "doesn't have the base branch's commit {BASE}, as when the base branch moved"
+        )),
         "{text}"
     );
     assert!(

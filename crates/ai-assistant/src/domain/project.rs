@@ -423,8 +423,9 @@ pub fn commits(log: &Result<Log, CheckoutError>, base: Option<&CommitSha>) -> St
         Ok(log) => log,
         Err(CheckoutError::MissingCommit(missing)) if missing == base => {
             return format!(
-                "The pull request's commits aren't listed: the clone doesn't have its base \
-                 commit {base}, as in a shallow clone. Fetching that commit from the \
+                "The pull request's commits aren't listed: the clone doesn't have the base \
+                 branch's commit {base}, as when the base branch moved since the clone last \
+                 fetched it, or in a shallow clone. Fetching that commit from the \
                  repository's remote (`git fetch <remote> {base}`) adds it.\n"
             );
         }

@@ -166,7 +166,8 @@ fn a_log_that_cant_be_listed_still_leaves_the_copy() {
     assert_eq!(copy.files.len(), 1);
     assert!(
         copy.commits.starts_with(
-            "The pull request's commits aren't listed: the clone doesn't have its base commit"
+            "The pull request's commits aren't listed: the clone doesn't have the base branch's \
+             commit"
         ),
         "{}",
         copy.commits
