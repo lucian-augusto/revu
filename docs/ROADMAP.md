@@ -133,16 +133,20 @@ Claude asks the owner first.
       no agent, so it carries over), chosen in the config by default and per repository, and on a PR's
       *Assistant* tab for that PR alone, where both can be used side by side. It's Devin's local agent,
       through the reviewer's own `devin` program, not a cloud session as first planned: Devin's API can't
-      promise what revu does (read-only, a cap per turn, a conversation deleted once closed). The PR's code
-      still goes to Cognition, and revu says so where the agent is chosen and before the first turn. Each
-      live run asks the owner first, as in Phase 4. In small steps:
+      promise what revu does (read-only, a cap per turn). The PR's code still goes to Cognition, and revu
+      says so where the agent is chosen and before the first turn. Each live run asks the owner first, as in
+      Phase 4. In small steps:
   - [x] the design, after checking what Devin allows (ARCHITECTURE §7.2)
   - [ ] what any agent's program takes, out of Claude Code's adapter: the session folders, then starting a
         program and following it
   - [ ] spending in the unit each agent reports: dollars, or ACUs
   - [ ] how `devin` is started: its settings, environment and folders
   - [ ] the conversation with it: opening it read-only, what it may read, its cap
-  - [ ] running it
+  - [ ] running it, and telling the reviewer if its login stops being a link
+  - [ ] before anyone can choose it: nothing a PR's author writes sets `devin` up. It runs the commands in a
+        project's `.devin` folder without asking, so its search for one ends at the session's folder, the
+        project's copy leaves `.devin` and `AGENTS.md` out, and it isn't started with a `.devin` folder or a
+        link in its working folder (ARCHITECTURE §7.2)
   - [ ] each turn says which agent it's for; in the config, a table for each agent, and an agent for a
         repository, with the *Assistant* tab saying which one it is and where the code goes
   - [ ] a conversation with each agent on a PR, and `A` on the *Assistant* tab to choose between them

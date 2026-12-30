@@ -489,8 +489,8 @@ no second, weaker setup.
 The second adapter (`adapter/devin/`) runs **Devin's local agent**: the reviewer's own `devin` program (the Devin
 CLI), spoken to over the [Agent Client Protocol](https://agentclientprotocol.com) (`devin acp`: JSON-RPC, one
 message a line, on stdin and stdout). The threat is §7.1's, and so are the answers; this section says what differs.
-What it states about `devin` was checked on 2026-12-28 with `devin` 3000.18.13: from its docs, by probes that
-reach no model, and in a live check with the owner's go-ahead.
+What it states about `devin` was checked from 2026-12-28 to 30 with `devin` 3000.18.13 on macOS: from its docs, by
+probes that reach no model, and in a live check with the owner's go-ahead.
 
 **Why not a cloud session.** Devin's API starts a session on a machine in Cognition's cloud, with a shell and a
 network. Against what revu promises:
@@ -498,9 +498,9 @@ network. Against what revu promises:
 | revu's rule | Cloud session (API v3) | Local agent |
 |---|---|---|
 | It can't post, push or open a PR | Only under a *security profile* an organization's admin sets up, and attaching one takes a key that may also edit them | It has no tool for it |
-| It runs nothing, and reads only what revu gave it | A shell, a network, and the repositories Devin is connected to | Three read tools, each use answered by revu |
+| It runs nothing, and reads only what revu gave it | A shell, a network, and the repositories Devin is connected to | Three read tools: revu answers each use, and stops the turn if one didn't ask. It would run commands a project sets, so revu leaves it none to find |
 | Spending is capped per turn | Per session, in whole ACUs, with no documented way to raise it and continue | It reports its total after each step, and revu stops it |
-| Closing a conversation deletes it | The API ends or archives a session; it can't delete one | What it keeps on this machine is in one folder, which revu removes |
+| Closing a conversation deletes it from this machine | It's never on this machine: it stays in Cognition's cloud, where the API can end or archive it but not delete it | It's in one folder, which revu removes. What Cognition keeps is another matter (below) |
 | revu keeps no key | An API key, for revu to store | Its own login (`devin auth login`) |
 | Its work shows as it happens | Messages, by polling, without the tools it used; the API that streams is marked unstable | Each step, as it happens |
 
@@ -523,27 +523,63 @@ outside its folder and one behind a link. So revu's settings make every read ask
 answers:
 - It allows a read, once, only when both what `devin` asks for (`Read(<folder>)`, with links resolved) and the path the
   tool was given resolve to inside the working directory. Anything else is refused, and the agent goes on without it.
+- **There are no links to follow.** A search is allowed for a folder, and could follow a link in it to somewhere else
+  without asking again. So `work/` holds none: revu writes plain files only, and a project's copy lists links but
+  doesn't hold them (§7.1, *The copy*). Before each start the adapter looks for one anyway, and doesn't start `devin`
+  if there is one.
 - It picks the answer by its kind, `allow_once`: "switch to bypass mode" is offered next to it.
-- It fails closed. A tool other than `read`, `grep` and `find_file_by_name` stops the turn, and so does one that runs
-  without revu's go-ahead: an organization's own rules outrank revu's, and a later `devin` may ask less.
-- The rest is off twice: by name (`disabled_tools`), and by deny rules for commands, edits, fetches, searches and MCP.
-  The usual places of secrets are denied by name too, as in §7.1. Turning them off by name doesn't remove the tools
-  that list and call MCP servers, nor `read_page_content`: they have nothing to reach, and using one stops the turn.
+- **What doesn't ask is stopped, not prevented.** A tool other than `read`, `grep` and `find_file_by_name` stops the
+  turn, and so does one that runs without revu's go-ahead. But `devin` reports a tool as it runs it, so that one use may
+  be over by then, and what it read already sent. The transcript shows the tool and what it was used on. A read could
+  skip asking with a later `devin`, or if an organization's own rules allow it: they outrank revu's ask and deny rules.
+  Devin's docs give an organization no way to bring back a tool revu turned off by name, but that isn't tested: it takes
+  an organization's admin.
+- The rest is off three times: by the mode (`ask` has only tools that read, by Devin's docs), by name
+  (`disabled_tools`), and by deny rules for commands, edits, fetches, searches and MCP. The usual places of secrets are
+  denied by name too, as in §7.1. Turning tools off by name leaves the ones that list and call MCP servers, and
+  `read_page_content`: they have nothing to reach, and using one stops the turn.
 - One thing is weaker than with Claude Code: `devin` doesn't report its tools at the start. A tool a later version
   adds is found when it's first used, not before.
 
 **Its folder.** Each session gets a fresh private folder (0700) with `work/`, where the agent runs and revu's files are,
 and `config/`, `data/`, `cache/`, `home/` and `tmp/`, which `devin` takes for the reviewer's own (`HOME`, `XDG_*_HOME`,
 `TMPDIR`). So it loads none of their settings, rules, skills, hooks or MCP servers, nor those of other tools or of
-their Devin account: a personal `AGENTS.md` doesn't belong in a review. What their organization enforces still applies;
-it comes from the server, and `devin` won't start a session without it.
+their Devin account: a personal `AGENTS.md` doesn't belong in a review. What their organization enforces still applies
+(its rules, the plugins it requires); it comes from the server, and `devin` won't start a session without it.
 - **The model** is the one their organization sets, else `devin`'s default: their own choice is in the settings it
   doesn't see.
+- **No project's settings either.** `devin` looks for a project from where it runs up to the nearest `.git`. As a
+  session opens, it runs the commands set in the `.devin` folders on that path (hooks, MCP servers) without asking, and
+  takes their rules and skills (seen). Its workspace trust setting doesn't stop `devin acp` from doing so (seen), and no
+  other option was found that does. So revu leaves it none to find:
+  - The session's folder has an empty `.git`, where the search ends. Without it, the search reaches the temporary
+    folder, which on Linux every user of the machine can write to.
+  - With a checkout (4e), the copy holds the pull request's files, so its author could add a `.devin`. The copy is in
+    `work/project/`, below where `devin` runs, and a `.devin` there did nothing as a session opened (seen). But Devin's
+    docs say some rules are picked up later, from the folders the agent opens files in. So the copy leaves out every
+    `.devin` folder, at any depth and in any case, as it does Claude Code's files (§7.1).
+  - Before each start the adapter looks for one anywhere in `work/`, and doesn't start `devin` if it finds it, however
+    it got there.
+- **Other tools' files** (`AGENTS.md`, `.claude`, `.cursor`, `.mcp.json`…) aren't taken: revu's settings turn those
+  imports off, and a project's `.devin/config.json` can't turn them back on (seen). The copy leaves out `AGENTS.md` and
+  its variants too, should a later `devin` take them anyway.
 - **Its login** is a link to the reviewer's `credentials.toml`. revu never reads or copies it, and a crash leaves only
-  the link behind. Without one (and without `WINDSURF_API_KEY`) the turn says how to sign in. The programs `devin`
-  downloads for itself (`fd`, to find files) are linked too, or it would fetch them again for each session.
+  the link behind. Without one (and without `WINDSURF_API_KEY`) the turn says how to sign in.
+  - `devin` doesn't seem to renew it by itself: on the owner's machine the file hasn't changed in two months of use. If
+    one did, by putting a new file in the link's place, a real login would be in the session's folder, and closing the
+    session would delete it. So after each turn the adapter checks that the link is still one, and tells the reviewer if
+    it isn't.
+- **The programs `devin` downloads for itself** (`fd`, to find files) are linked too, or it would fetch them again for
+  each session.
 - **Closing a session removes the folder**, conversation included. Asking `devin` to delete it isn't enough:
   the pull request's text stays in its database file's free pages.
+
+**What Cognition keeps.** All of that is about this machine. What the agent reads goes to Cognition's servers, and
+closing a conversation deletes nothing there. Its [security page](https://docs.devin.ai/admin/security), read on
+2026-12-30, says it keeps what Devin processed for as long as the customer relationship lasts, unless the customer
+specifies otherwise. By default it may also train on it: a paid plan can turn that off, and an Enterprise customer has
+to agree to it first. The page doesn't say whether the local agent differs. With Claude Code the same goes for
+Anthropic, under its own terms.
 
 **Environment.** Empty but for `PATH`, the user's name, the locale, proxy settings and `WINDSURF_API_KEY`, and what points
 at the folder above. `SHELL` isn't passed, so `devin` doesn't start the reviewer's shell to read its settings.
@@ -555,7 +591,9 @@ Claude Code, a turn can pass its cap by one step. An agent that goes on without 
 revu can't hold it to a cap.
 - **revu counts the session itself.** `devin`'s total is the session's, but it leaves out what a turn spent once that turn
   is stopped midway, at the cap or by the reviewer (seen live). So revu takes only the turn's share from it, and adds
-  that to its own count, which is what the tab shows.
+  that to its own count, which is what the tab shows. The share is what the total grew by since the one `devin` plays
+  back as it loads the session, not since the last one revu saw: that one could hold a stopped turn's spending, and the
+  next turn would seem to cost less than it did.
 - What an ACU costs depends on the contract. The default cap is about Claude Code's $1.00 at the token prices Devin
   lists.
 - Only an account billed in ACUs was checked. On a plan with a quota or credits, `devin` may not report ACUs; revu then
