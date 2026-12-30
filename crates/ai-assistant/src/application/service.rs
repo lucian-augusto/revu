@@ -175,13 +175,13 @@ fn copy_then_run(
     Ok(rx)
 }
 
-/// What was copied and from where, for the transcript: what the agent
-/// can read.
+/// What was read from where, for the transcript, before the agent
+/// starts: the files it gets. Any the disk then refuses are listed for the
+/// agent, not counted here (#167).
 fn copied(copy: &ProjectCopy, location: &str) -> String {
     let files = copy.files.len();
     let mut note = format!(
-        "Copied the project from {location}, as of commit {}, for the assistant to read: \
-         {files} file{}",
+        "Read the project from {location}, as of commit {}, for the assistant: {files} file{}",
         copy.head.short(),
         if files == 1 { "" } else { "s" }
     );
@@ -519,8 +519,8 @@ mod tests {
             all(events).await,
             [
                 AgentEvent::Note(
-                    "Copied the project from ~/code/api, as of commit bbbbbbb, for the assistant \
-                     to read: 1 file."
+                    "Read the project from ~/code/api, as of commit bbbbbbb, for the assistant: \
+                     1 file."
                         .into()
                 ),
                 AgentEvent::Text("ok".into())
@@ -667,8 +667,7 @@ mod tests {
         };
         assert_eq!(
             copied(&copy, "/code/api"),
-            "Copied the project from /code/api, as of commit ccccccc, for the assistant to read: \
-             0 files."
+            "Read the project from /code/api, as of commit ccccccc, for the assistant: 0 files."
         );
         copy.left_out = 12;
         copy.more = true;
