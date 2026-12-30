@@ -29,23 +29,20 @@ impl fmt::Debug for PullRequestInspector {
 #[async_trait]
 impl InspectPullRequest for PullRequestInspector {
     /// The reads are independent, so they run at the same time; the first
-    /// error of the five main ones ends the load. The threads' statuses
-    /// only add to them: without them, the threads say they don't know.
+    /// error ends the load at once. The threads' statuses only add to the
+    /// rest: their read never fails the load, and without them the threads
+    /// say they don't know.
     async fn open(&self, id: &PullRequestRef) -> Result<PullRequest, PullRequestError> {
         let reader = &self.reader;
-        let (main, statuses) = futures::join!(
-            async {
-                futures::try_join!(
-                    reader.details(id),
-                    reader.files(id),
-                    reader.reviews(id),
-                    reader.conversation(id),
-                    reader.review_comments(id),
-                )
-            },
-            reader.thread_statuses(id),
-        );
-        let (details, files, reviews, conversation, comments) = main?;
+        let statuses = async { Ok::<_, PullRequestError>(reader.thread_statuses(id).await) };
+        let (details, files, reviews, conversation, comments, statuses) = futures::try_join!(
+            reader.details(id),
+            reader.files(id),
+            reader.reviews(id),
+            reader.conversation(id),
+            reader.review_comments(id),
+            statuses,
+        )?;
         let mut threads = ReviewThread::group(comments.items);
         match statuses {
             Ok(statuses) => ReviewThread::mark(&mut threads, &statuses.items),
@@ -103,6 +100,8 @@ mod tests {
         fail_reviews: bool,
         cut_comments: bool,
         fail_statuses: bool,
+        /// The status read never ends.
+        hang_statuses: bool,
     }
 
     impl FakeReader {
@@ -199,6 +198,9 @@ mod tests {
             _: &PullRequestRef,
         ) -> Result<Loaded<ThreadStatus>, PullRequestError> {
             self.ask("thread_statuses");
+            if self.hang_statuses {
+                std::future::pending::<()>().await;
+            }
             if self.fail_statuses {
                 return Err(PullRequestError::RateLimited);
             }
@@ -208,6 +210,24 @@ mod tests {
                 outdated: false,
             }]))
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_doesnt_wait_for_the_thread_statuses() {
+        let reader = Arc::new(FakeReader {
+            fail_reviews: true,
+            hang_statuses: true,
+            ..Default::default()
+        });
+        let inspector = PullRequestInspector::new(reader);
+        let id = id();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), inspector.open(&id))
+            .await
+            .expect("the error ends the load at once");
+        assert!(
+            matches!(result, Err(PullRequestError::RateLimited)),
+            "{result:?}"
+        );
     }
 
     #[tokio::test]

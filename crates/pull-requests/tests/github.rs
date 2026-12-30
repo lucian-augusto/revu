@@ -549,6 +549,26 @@ async fn thread_statuses_follow_the_cursor_and_skip_what_they_cant_place() {
 }
 
 #[tokio::test]
+async fn a_failed_later_page_of_thread_statuses_keeps_the_first() {
+    let (server, adapter) = github().await;
+    Mock::given(path("/graphql"))
+        .and(body_partial_json(json!({ "variables": { "after": null } })))
+        .respond_with(ok(threads(&[(Some(1), Some("mona"), false)], Some("c1"))))
+        .mount(&server)
+        .await;
+    Mock::given(path("/graphql"))
+        .and(body_partial_json(json!({ "variables": { "after": "c1" } })))
+        .respond_with(ResponseTemplate::new(502))
+        .mount(&server)
+        .await;
+
+    let loaded = adapter.thread_statuses(&acme(42)).await.unwrap();
+    assert_eq!(loaded.items.len(), 1);
+    assert_eq!(loaded.items[0].first_comment, 1);
+    assert!(loaded.gap.cut, "the rest wasn't read");
+}
+
+#[tokio::test]
 async fn a_pull_request_loads_whole_from_its_five_reads() {
     let (server, adapter) = github().await;
     mount_pull_request(&server, ok(json!([file("src/limits.rs")]))).await;

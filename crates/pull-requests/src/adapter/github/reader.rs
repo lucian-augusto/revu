@@ -117,7 +117,8 @@ impl PullRequestReader for GithubPullRequests {
     }
 
     /// Pages of 100 threads, as many as the inline comments' pages hold.
-    /// The cursor is GitHub's own, passed back as a variable.
+    /// The cursor is GitHub's own, passed back as a variable. A page that
+    /// fails after the first keeps what was read, cut short.
     async fn thread_statuses(
         &self,
         id: &PullRequestRef,
@@ -127,18 +128,25 @@ impl PullRequestReader for GithubPullRequests {
         let mut items = Vec::new();
         let mut skipped = 0;
         let mut after: Option<String> = None;
-        for _ in 0..DISCUSSION_PAGES {
+        for read in 0..DISCUSSION_PAGES {
             let variables = json!({
                 "owner": id.repo().owner(),
                 "name": id.repo().name(),
                 "number": number,
                 "after": after,
             });
-            let response = self
+            let response = match self
                 .client
                 .graphql::<ThreadsData>(THREADS_QUERY, variables)
                 .await
-                .map_err(to_domain_error)?;
+            {
+                Ok(response) => response,
+                Err(error) if read > 0 => {
+                    tracing::warn!(%id, %error, "the threads' later pages couldn't be read");
+                    return Ok(loaded(items, true, skipped));
+                }
+                Err(error) => return Err(to_domain_error(error)),
+            };
             for error in &response.errors {
                 tracing::warn!(%id, %error, "GitHub reported an error with the threads");
             }

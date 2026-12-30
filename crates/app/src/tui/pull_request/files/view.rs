@@ -677,7 +677,6 @@ fn orphan_rows(drafts: &[&DraftComment], commit: &CommitSha, width: usize) -> Ve
     rows
 }
 
-/// "line 12", or "old line 12" for a removed line.
 /// What the host says about a thread, after its first comment's header:
 /// who resolved it (anyone who can push, the pull request's author too, so
 /// it's shown, never hidden), or that it couldn't say; and, off the diff's
@@ -701,6 +700,7 @@ fn thread_marks(thread: &ReviewThread) -> Vec<Span<'static>> {
     marks
 }
 
+/// "line 12", or "old line 12" for a removed line.
 fn line_label(anchor: &LineAnchor) -> String {
     match anchor.side {
         DiffSide::Right => format!("line {}", anchor.line),
@@ -1089,19 +1089,18 @@ mod tests {
         let mut pr = fixtures::with_comments(42);
         assert!(row_after(&rows(&app_with(pr.clone())), "not on a line").contains("· outdated"));
         pr.threads[2].outdated = Some(false);
-        let rows = rows(&app_with(pr.clone()));
+        let shown = rows(&app_with(pr.clone()));
         assert!(
-            row_after(&rows, "not on a line").contains("· on the whole file"),
-            "{rows:#?}"
+            row_after(&shown, "not on a line").contains("· on the whole file"),
+            "{shown:#?}"
         );
         // GitHub didn't say: neither.
         pr.threads[2].outdated = None;
-        let shown = rows_of(&app_with(pr));
-        assert!(!shown.contains("outdated ·") && !shown.contains("whole file ·"));
-    }
-
-    fn rows_of(app: &App) -> String {
-        rows(app).join("\n")
+        let cy = row_after(&rows(&app_with(pr)), "not on a line");
+        assert!(
+            !cy.contains("outdated") && !cy.contains("whole file"),
+            "{cy}"
+        );
     }
 
     #[test]
