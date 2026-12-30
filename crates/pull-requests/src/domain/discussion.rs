@@ -151,6 +151,9 @@ pub struct ReviewComment {
     /// `None` when the comment is not on a line: its line no longer exists
     /// in the latest diff (outdated), or it is about the whole file.
     pub anchor: Option<LineAnchor>,
+    /// It is about the whole file, not a line; `None` when the host didn't
+    /// say (comments from before it said so).
+    pub whole_file: Option<bool>,
 }
 
 /// Whether a thread was resolved, as the host says. Anyone who can push
@@ -181,8 +184,6 @@ pub struct ThreadStatus {
     pub resolution: Resolution,
     /// The thread's line no longer exists in the latest diff.
     pub outdated: bool,
-    /// The thread is on the whole file, not on a line.
-    pub whole_file: bool,
 }
 
 /// A first inline comment and its replies, oldest first.
@@ -199,9 +200,9 @@ pub struct ReviewThread {
     /// Its line no longer exists in the latest diff; `None` when the host
     /// didn't say.
     pub outdated: Option<bool>,
-    /// It's on the whole file, not on a line; `None` when the host didn't
-    /// say. With `outdated`, why a thread isn't on a line: neither is
-    /// guessed from the other.
+    /// It's on the whole file, not on a line, as its first comment says;
+    /// `None` when the host didn't say. With `outdated`, why a thread isn't
+    /// on a line: neither is guessed from the other.
     pub whole_file: Option<bool>,
 }
 
@@ -234,10 +235,10 @@ impl ReviewThread {
             threads.push(ReviewThread {
                 path: comment.path.clone(),
                 anchor: comment.anchor.clone(),
+                whole_file: comment.whole_file,
                 comments: vec![comment],
                 resolution: Resolution::Unknown,
                 outdated: None,
-                whole_file: None,
             });
         }
         for reply in replies {
@@ -247,10 +248,10 @@ impl ReviewThread {
                 None => threads.push(ReviewThread {
                     path: reply.path.clone(),
                     anchor: reply.anchor.clone(),
+                    whole_file: reply.whole_file,
                     comments: vec![reply],
                     resolution: Resolution::Unknown,
                     outdated: None,
-                    whole_file: None,
                 }),
             }
         }
@@ -290,7 +291,6 @@ impl ReviewThread {
             if let Some(status) = found {
                 thread.resolution = status.resolution.clone();
                 thread.outdated = Some(status.outdated);
-                thread.whole_file = Some(status.whole_file);
             }
         }
     }
@@ -441,7 +441,26 @@ mod tests {
                 line,
                 side: DiffSide::Right,
             }),
+            whole_file: None,
         }
+    }
+
+    #[test]
+    fn a_thread_is_on_the_whole_file_as_its_first_comment_says() {
+        let on_file = |id, reply_to, whole_file| ReviewComment {
+            whole_file,
+            ..comment(id, reply_to, None, id as u32)
+        };
+        let threads = ReviewThread::group(vec![
+            on_file(1, None, Some(true)),
+            on_file(2, Some(1), Some(false)),
+            on_file(3, None, None),
+        ]);
+        let whole: Vec<(Vec<u64>, Option<bool>)> = threads
+            .iter()
+            .map(|t| (t.comments.iter().map(|c| c.id).collect(), t.whole_file))
+            .collect();
+        assert_eq!(whole, [(vec![1, 2], Some(true)), (vec![3], None)]);
     }
 
     fn ids(threads: &[ReviewThread]) -> Vec<Vec<u64>> {
@@ -515,8 +534,6 @@ mod tests {
             first_comment,
             resolution,
             outdated,
-            // Thread 3 is on its file (and outdated: GitHub says both).
-            whole_file: first_comment == 3,
         }
     }
 
@@ -540,22 +557,20 @@ mod tests {
                 status(99, Resolution::Open, false),
             ],
         );
-        // A thread's comment ids, resolution, outdated and whole file.
-        type Mark = (Vec<u64>, Resolution, Option<bool>, Option<bool>);
-        let marks: Vec<Mark> = threads
+        let marks: Vec<(Vec<u64>, Resolution, Option<bool>)> = threads
             .iter()
             .map(|t| {
                 let ids = t.comments.iter().map(|c| c.id).collect();
-                (ids, t.resolution.clone(), t.outdated, t.whole_file)
+                (ids, t.resolution.clone(), t.outdated)
             })
             .collect();
         assert_eq!(
             marks,
             [
-                (vec![1, 2], resolved, Some(false), Some(false)),
-                (vec![6], Resolution::Unknown, None, None),
-                (vec![4], Resolution::Unknown, None, None),
-                (vec![3], Resolution::Open, Some(true), Some(true)),
+                (vec![1, 2], resolved, Some(false)),
+                (vec![6], Resolution::Unknown, None),
+                (vec![4], Resolution::Unknown, None),
+                (vec![3], Resolution::Open, Some(true)),
             ]
         );
     }

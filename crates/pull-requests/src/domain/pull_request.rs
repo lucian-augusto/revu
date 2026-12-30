@@ -324,6 +324,7 @@ mod tests {
                 line: 3,
                 side: DiffSide::Right,
             }),
+            whole_file: Some(false),
         };
         PullRequest {
             details: PullRequestDetails {

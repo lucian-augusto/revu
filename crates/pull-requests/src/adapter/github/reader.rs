@@ -46,7 +46,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
       reviewThreads(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes {
-          isResolved isOutdated subjectType
+          isResolved isOutdated
           resolvedBy { login }
           comments(first: 1) { nodes { fullDatabaseId } }
         }
@@ -197,7 +197,6 @@ fn status_from(dto: ThreadDto) -> Option<ThreadStatus> {
         first_comment,
         resolution,
         outdated: dto.is_outdated,
-        whole_file: dto.subject_type.as_deref() == Some("FILE"),
     })
 }
 
@@ -392,6 +391,7 @@ fn review_comment_from(dto: ReviewCommentDto) -> Option<ReviewComment> {
         created_at: dto.created_at,
         path: dto.path,
         anchor,
+        whole_file: dto.subject_type.as_deref().map(|subject| subject == "file"),
     })
 }
 
@@ -492,9 +492,6 @@ struct PageInfo {
 struct ThreadDto {
     is_resolved: bool,
     is_outdated: bool,
-    /// `LINE` or `FILE`; read as text, so a value GitHub adds later reads
-    /// as not on the whole file instead of failing the thread.
-    subject_type: Option<String>,
     /// Null when not resolved, or resolved by a deleted account.
     resolved_by: Option<User>,
     comments: FirstComments,
@@ -565,7 +562,7 @@ struct ReviewCommentDto {
     path: String,
     line: Option<u32>,
     side: Option<String>,
-    /// `line` or `file`.
+    /// `line` or `file`; null on comments from before GitHub said.
     subject_type: Option<String>,
 }
 
@@ -827,10 +824,21 @@ mod tests {
         // GitHub puts a whole-file comment on line 1: it has no line.
         let mut on_file = comment(json!(1), json!("RIGHT"));
         on_file["subject_type"] = json!("file");
-        let on_line = comment(json!(1), json!("RIGHT"));
+        let mut on_line = comment(json!(1), json!("RIGHT"));
+        on_line["subject_type"] = json!("line");
         let comments = items(json!([on_file, on_line]), review_comment_from);
         assert_eq!(comments[0].anchor, None, "on the whole file");
         assert!(comments[1].anchor.is_some());
+        // Kept, so the thread can say so without GitHub's other API.
+        assert_eq!(
+            (comments[0].whole_file, comments[1].whole_file),
+            (Some(true), Some(false))
+        );
+        let rest = items(
+            json!([comment(json!(1), json!("RIGHT"))]),
+            review_comment_from,
+        );
+        assert_eq!(rest[0].whole_file, None, "no subject_type: not said");
     }
 
     #[test]
