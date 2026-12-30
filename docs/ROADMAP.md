@@ -130,12 +130,29 @@ Claude asks the owner first.
 - [ ] persist drafts to disk (a new `DraftStore` port + file adapter)
 - [ ] direct Claude Messages API adapter (raw HTTP)
 - [ ] Devin as a review agent: a second `ReviewAgent` adapter beside Claude Code (the review guide names
-      no agent, so it carries over), chosen in the config by default and per repository. First check what
-      Devin's API allows, and write the design down before building: Devin runs in Cognition's cloud, so
-      the PR's code and the prompt leave the machine (say so where it's chosen); it must not post to
-      GitHub, push or open PRs (the AI's answers stay read-only until they become drafts here); spending
-      capped per run, as with Claude; where its key is kept; and its events mapped to `AgentEvent`. Each
-      live run asks the owner first, as in Phase 4
+      no agent, so it carries over), chosen in the config by default and per repository, and on a PR's
+      *Assistant* tab for that PR alone, where both can be used side by side. It's Devin's local agent,
+      through the reviewer's own `devin` program, not a cloud session as first planned: Devin's API can't
+      promise what revu does (read-only, a cap per turn). The PR's code still goes to Cognition, and revu
+      says so where the agent is chosen and before the first turn. Each live run asks the owner first, as in
+      Phase 4. In small steps:
+  - [x] the design, after checking what Devin allows (ARCHITECTURE §7.2)
+  - [ ] what any agent's program takes, out of Claude Code's adapter: the session folders, then starting a
+        program and following it
+  - [ ] spending in the unit each agent reports: dollars, or ACUs
+  - [ ] how `devin` is started: its settings, environment and folders
+  - [ ] the conversation with it: opening it read-only, and only if no plugin adds hooks or servers; what it
+        may read, its cap
+  - [ ] running it, and telling the reviewer if its login stops being a link
+  - [ ] before anyone can choose it: nothing a PR's author writes sets `devin` up. It runs the commands in a
+        project's `.devin` folder without asking, so its search for one ends at the session's folder, the
+        project's copy leaves `.devin` and `AGENTS.md` out, and it isn't started with a `.devin` folder or a
+        link in its working folder (ARCHITECTURE §7.2)
+  - [ ] each turn says which agent it's for; in the config, a table for each agent, and an agent for a
+        repository, with the *Assistant* tab saying which one it is and where the code goes
+  - [ ] a conversation with each agent on a PR, and `A` on the *Assistant* tab to choose between them
+- [ ] Devin on Windows, and on accounts that aren't billed in ACUs: neither is checked, so revu refuses the
+      first and stops the second (ARCHITECTURE §7.2)
 - [ ] custom review guides and skills, by default and per repository (in the config): a guide of the
       reviewer's own, in place of the built-in one or added to it, and skills the agent may use. They come
       from the reviewer's config folder, never from the repository under review (the PR could change

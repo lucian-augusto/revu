@@ -266,14 +266,36 @@ session's total, resumed turns included (seen live): `AgentSession` keeps the la
 turn the difference (`Cost`), and the tab shows both once there is more than one turn.
 `AssistReview::close(session)` ends a session: see *What the agent can read* below.
 
-First adapter is **Claude Code headless**: `claude -p --output-format stream-json --verbose`.
+*(Being built: see Devin in the roadmap.)*
+**Which agent.** Two adapters implement `ReviewAgent`: Claude Code (below and §7.1) and Devin (§7.2). Each turn names
+its agent (`Agent`), and the service hands it to that agent's adapter. Who chooses, the first that did:
+1. The reviewer, for one pull request: `A` on its *Assistant* tab. It lasts while revu runs; the config isn't changed.
+2. The config, for a repository: `[assistant.repos."owner/name"] agent`, so work code can go to one company and
+   personal code to another. Names are compared ignoring case, as GitHub does: otherwise one opened as `Acme/API` would
+   silently get the default agent, and go to the other company.
+3. The config, for the rest: `[assistant] agent`, Claude Code unless set.
+
+revu never picks another agent by itself, say because one isn't installed: either sends the pull request's text to its
+maker's servers. So before the first turn with an agent, the *Assistant* tab says which one it is, whose servers they
+are, and that what the company may do with the code, training included, depends on the reviewer's plan there. The
+question line is titled with the agent that gets the question.
+
+**Two agents on one pull request.** Each has a conversation of its own there, with its own session, folder, cap and
+cost, and sees nothing of the other's. Choosing an agent shows its conversation and leaves the other as it is, a
+running turn included, so both can review at once.
+
+What a turn costs is in the unit its agent reports (`Spend`): dollars from Claude Code, ACUs from Devin. revu
+converts neither. Each agent has a table of its own in the config, for its cap and what else comes to be set for it
+(`[assistant.claude-code]`, `[assistant.devin]`).
+
+The first adapter is **Claude Code headless**: `claude -p --output-format stream-json --verbose`.
 - The prompt is sent on stdin, so large diffs never hit argv limits.
 - `--resume <session_id>` is used for follow-up questions.
 - The session's working directory is always a scratch dir revu made, never the reviewer's clone. With a local
   checkout (4e), revu copies the project as of the PR's head commit into it (see §7.1, *What the agent can run*).
 - Stdout JSON lines are mapped to `AgentEvent`s. When the UI cancels (drops the stream), the child process is killed.
 
-Later, a second adapter could call the Claude Messages API directly over raw HTTP,
+Later, another adapter could call the Claude Messages API directly over raw HTTP,
 because Rust has no official SDK. That would be a new adapter behind the same port.
 
 ### 7.1 Security design
@@ -460,6 +482,144 @@ no second, weaker setup.
   to read: a file can go unread, and the working directory holds the PR's files. It names no agent and no tool,
   so another agent's adapter would send the same guide.
 - This helps, but it is not relied on: it is the last line of defence, not the first.
+
+### 7.2 Devin
+
+*(Being built: what the roadmap doesn't tick isn't there yet.)*
+
+The second adapter (`adapter/devin/`) runs **Devin's local agent**: the reviewer's own `devin` program (the Devin
+CLI), spoken to over the [Agent Client Protocol](https://agentclientprotocol.com) (`devin acp`: JSON-RPC, one
+message a line, on stdin and stdout). The threat is §7.1's, and so are the answers; this section says what differs.
+What it states about `devin` was checked from 2026-12-28 to 30 with `devin` 3000.18.13 on macOS: from its docs, by
+probes that reach no model, and in a live check with the owner's go-ahead.
+
+**Why not a cloud session.** Devin's API starts a session on a machine in Cognition's cloud, with a shell and a
+network. Against what revu promises:
+
+| revu's rule | Cloud session (API v3) | Local agent |
+|---|---|---|
+| It can't post, push or open a PR | Only under a *security profile* an organization's admin sets up, and attaching one takes a key that may also edit them | It has no tool for it, and revu doesn't go on with a plugin that could add one (below) |
+| It runs nothing, and reads only what revu gave it | A shell, a network, and the repositories Devin is connected to | Three read tools: revu answers each use, and stops the turn if one didn't ask. It would run commands a project sets, so revu leaves it none to find. An organization's own plugin can still run one as the session opens (below) |
+| Spending is capped per turn | Per session, in whole ACUs, with no documented way to raise it and continue | It reports its total after each step, and revu stops it |
+| Closing a conversation deletes it from this machine | It's never on this machine: it stays in Cognition's cloud, where the API can end or archive it but not delete it | It's in one folder, which revu removes. What Cognition keeps is another matter (below) |
+| revu keeps no key | An API key, for revu to store | Its own login (`devin auth login`) |
+| Its work shows as it happens | Messages, by polling, without the tools it used; the API that streams is marked unstable | Each step, as it happens |
+
+**A turn.**
+1. `devin acp --process-model in-process`: without that option the agent runs in a background process every `devin`
+   shares, which killing this one wouldn't stop. Its `--help` is checked for the option first; it came later than
+   every setting below, so a `devin` without it is refused as too old, as with Claude Code.
+2. `initialize`, then `session/new`; for a follow-up `session/load`, which first plays the conversation back (skipped).
+3. `session/set_mode` to `ask`, its read-only mode. `devin` answers "done" to a mode it doesn't have, and goes to the
+   one that edits, so the answer proves nothing: revu goes on only once `devin` reports being in `ask`, and any other
+   mode reported later stops the turn.
+4. `session/prompt`. `devin` takes no system prompt this way, so revu's instructions open the session's first message;
+   later messages don't repeat them. A message that starts with `/` is a command to `devin` (`/bypass` lifts its
+   limits; on a later line it's only text), so the adapter refuses to send one. revu's messages start with its own words.
+5. Text arrives in pieces, joined until the agent does something else. Devin cites code with tags of its own
+   (`<ref_snippet file="…" lines="…" />`), which become `path:lines`.
+
+**What it can read.** By default its read tools open any file the reviewer can, without asking: in the live check, one
+outside its folder and one behind a link. So revu's settings make every read ask (`"ask": ["Read(/**)"]`), and revu
+answers:
+- It allows a read, once, only when both what `devin` asks for (`Read(<folder>)`, with links resolved) and the path the
+  tool was given resolve to inside the working directory. Anything else is refused, and the agent goes on without it.
+- **There are no links to follow.** A search is allowed for a folder, and could follow a link in it to somewhere else
+  without asking again. So `work/` holds none: revu writes plain files only, and a project's copy lists links but
+  doesn't hold them (§7.1, *The copy*). Before each start the adapter looks for one anyway, and doesn't start `devin`
+  if there is one.
+- It picks the answer by its kind, `allow_once`: "switch to bypass mode" is offered next to it.
+- **What doesn't ask is stopped, not prevented.** A tool other than `read`, `grep` and `find_file_by_name` stops the
+  turn, and so does one that runs without revu's go-ahead. But `devin` reports a tool as it runs it, so that one use may
+  be over by then, and what it read already sent. The transcript shows the tool and what it was used on. A read could
+  skip asking with a later `devin`, or if an organization's own rules allow it: they outrank revu's ask and deny rules.
+  Devin's docs give an organization no way to bring back a tool revu turned off by name, but that isn't tested: it takes
+  an organization's admin.
+- The rest is off three times: by the mode (`ask` has only tools that read, by Devin's docs), by name
+  (`disabled_tools`), and by deny rules for commands, edits, fetches, searches and MCP. The usual places of secrets are
+  denied by name too, as in §7.1. Turning tools off by name leaves the ones that list and call MCP servers, and
+  `read_page_content`. They have nothing to reach, as revu brings no server and doesn't go on with a plugin that does
+  (below), and using one stops the turn.
+- One thing is weaker than with Claude Code: `devin` doesn't report its tools at the start. A tool a later version
+  adds is found when it's first used, not before.
+
+**Its folder.** Each session gets a fresh private folder (0700) with `work/`, where the agent runs and revu's files are,
+and `config/`, `data/`, `cache/`, `home/` and `tmp/`, which `devin` takes for the reviewer's own (`HOME`, `XDG_*_HOME`,
+`TMPDIR`). So it loads none of their settings, rules, skills, hooks or MCP servers, nor those of other tools or of
+their Devin account: a personal `AGENTS.md` doesn't belong in a review. What their organization enforces still applies
+(its rules, the plugins it requires); it comes from the server, and `devin` won't start a session without it.
+- **The model** is the one their organization sets, else `devin`'s default: their own choice is in the settings it
+  doesn't see.
+- **No project's settings either.** `devin` looks for a project from where it runs up to the nearest `.git`. As a
+  session opens, it runs the commands set in the `.devin` folders on that path (hooks, MCP servers) without asking, and
+  takes their rules and skills (seen). Its workspace trust setting doesn't stop `devin acp` from doing so (seen), and no
+  other option was found that does. So revu leaves it none to find:
+  - The session's folder has an empty `.git`, where the search ends. Without it, the search reaches the temporary
+    folder, which on Linux every user of the machine can write to.
+  - With a checkout (4e), the copy holds the pull request's files, so its author could add a `.devin`. The copy is in
+    `work/project/`, below where `devin` runs, and a `.devin` there did nothing as a session opened (seen). But Devin's
+    docs say some rules are picked up later, from the folders the agent opens files in. So the copy leaves out every
+    `.devin` folder, at any depth and in any case, as it does Claude Code's files (§7.1).
+  - Before each start the adapter looks for one anywhere in `work/`, and doesn't start `devin` if it finds it, however
+    it got there. revu's own files can't be the cause: diffs are numbered (`diff/0001.diff`) and the others have fixed
+    names, so a pull request that changes `.devin/config.json` is reviewed like any other.
+- **Other tools' files** (`AGENTS.md`, `.claude`, `.cursor`, `.mcp.json`…) aren't taken: revu's settings turn those
+  imports off, and a project's `.devin/config.json` can't turn them back on (seen). The copy leaves out `AGENTS.md` and
+  its variants too, should a later `devin` take them anyway.
+- **An organization's plugins** load whatever the reviewer's settings say, by Devin's docs. One can bring what the rest
+  of this section keeps out: hooks, which are commands and can approve a tool's use, and MCP servers, which are tools.
+  - As a session opens or resumes, `devin` reports the plugins it loaded and what each brings, before its reply. With no
+    plugin the list is empty. A required one that it still has to download holds up the reply, so it's in the list too.
+    All of this was seen, the last with a plugin that a project requires: one that an organization requires isn't
+    tested, as that takes its admin.
+  - revu sends a message only after that report, and only if every plugin in it brings nothing but rules and skills.
+    Otherwise it stops there and names the plugin. No report stops it too. A later report is checked the same way: one
+    that adds a hook or a server stops the turn, as leaving `ask` mode does.
+  - When it stops there, the plugin's hook for the session's start has already run, even if revu stops `devin` at once,
+    and its server may have started (seen). They are the organization's own, and run in all of its members' sessions.
+    But revu hasn't sent its message, so no turn begins in which a pull request could make use of them.
+  - Skills can stay because none can be used. By Devin's docs one could approve tools in advance or run as a subagent,
+    but it has to be called first. The agent's tool for that is off (`skill`), and so are subagents. The reviewer's way
+    is a message that starts with `/`, which revu never sends. Rules are only text for the agent.
+  - So a reviewer whose organization requires a plugin with hooks or servers can't use Devin in revu.
+- **Its login** is a link to the reviewer's `credentials.toml`. revu never reads or copies it, and a crash leaves only
+  the link behind. Without one (and without `WINDSURF_API_KEY`) the turn says how to sign in.
+  - `devin` doesn't seem to renew it by itself: on the owner's machine the file hasn't changed in two months of use. If
+    one did, by putting a new file in the link's place, a real login would be in the session's folder, and closing the
+    session would delete it. So after each turn the adapter checks that the link is still one, and tells the reviewer if
+    it isn't.
+- **The programs `devin` downloads for itself** (`fd`, to find files) are linked too, or it would fetch them again for
+  each session.
+- **Closing a session removes the folder**, conversation included. Asking `devin` to delete it isn't enough:
+  the pull request's text stays in its database file's free pages.
+
+**What Cognition keeps.** All of that is about this machine. What the agent reads goes to Cognition's servers, and
+closing a conversation deletes nothing there. Its [security page](https://docs.devin.ai/admin/security), read on
+2026-12-30, says it keeps what Devin processed for as long as the customer relationship lasts, unless the customer
+specifies otherwise. By default it may also train on it: a paid plan can turn that off, and an Enterprise customer has
+to agree to it first. The page doesn't say whether the local agent differs. With Claude Code,
+[Anthropic's terms](https://code.claude.com/docs/en/data-usage) apply instead.
+
+**Environment.** Empty but for `PATH`, the user's name, the locale, proxy settings and `WINDSURF_API_KEY`, and what points
+at the folder above. `SHELL` isn't passed, so `devin` doesn't start the reviewer's shell to read its settings.
+
+**Limits.** Time and tool uses as in §7.1. `devin` has no option for spending, but reports a total in ACUs after each
+step. Once a step reaches the turn's cap (`[assistant.devin] max_acus_per_turn`: 0.5 unless set, from 0.01 to 10), revu stops
+it as soon as it goes on, and the turn ends `Capped`; if that step was its last, the turn just finishes. So, as with
+Claude Code, a turn can pass its cap by one step. An agent that goes on without reporting what it spent is stopped, as
+revu can't hold it to a cap.
+- **revu counts the session itself.** `devin`'s total is the session's, but it leaves out what a turn spent once that turn
+  is stopped midway, at the cap or by the reviewer (seen live). So revu takes only the turn's share from it, and adds
+  that to its own count, which is what the tab shows. The share is what the total grew by since the one `devin` plays
+  back as it loads the session, not since the last one revu saw: that one could hold a stopped turn's spending, and the
+  next turn would seem to cost less than it did.
+- What an ACU costs depends on the contract. The default cap is about Claude Code's $1.00 at the token prices Devin
+  lists.
+- Only an account billed in ACUs was checked. On a plan with a quota or credits, `devin` may not report ACUs; revu then
+  stops each turn at its first tool use, and says why.
+
+**Not on Windows yet.** There `devin` keeps its settings and login under `%APPDATA%`, and whether it would use a private one
+isn't checked. If it didn't, none of this would load, so the adapter refuses to start.
 
 ## 8. TUI
 
