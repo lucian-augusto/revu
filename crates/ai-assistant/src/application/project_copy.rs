@@ -53,6 +53,8 @@ pub fn copy_project(
     };
     Ok(ProjectCopy {
         head: head.clone(),
+        left_out: left_out.len(),
+        more: plan.more,
         manifest: manifest(head, files.len(), bytes, plan.more, &left_out),
         commits: commits(&log, base),
         files,

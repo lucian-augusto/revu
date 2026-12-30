@@ -356,6 +356,10 @@ pub struct ProjectFile {
 pub struct ProjectCopy {
     pub head: CommitSha,
     pub files: Vec<ProjectFile>,
+    /// How many files the manifest lists as left out.
+    pub left_out: usize,
+    /// The tree had more entries than revu lists: some weren't looked at.
+    pub more: bool,
     pub manifest: String,
     pub commits: String,
 }

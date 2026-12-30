@@ -9,6 +9,10 @@ use crate::domain::{CheckoutError, Log, Tree, TreeEntry};
 /// working tree, so nothing uncommitted is ever read. Every call blocks
 /// while git runs: call it off the async runtime.
 pub trait Checkout: Send + Sync {
+    /// Where the clone is, as the reviewer named it: to tell them where a
+    /// copy came from.
+    fn location(&self) -> String;
+
     /// Whether the clone has `commit`.
     fn has_commit(&self, commit: &CommitSha) -> Result<bool, CheckoutError>;
 

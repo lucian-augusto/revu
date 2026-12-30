@@ -21,6 +21,10 @@ struct Fake {
 }
 
 impl Checkout for Fake {
+    fn location(&self) -> String {
+        "the fake".into()
+    }
+
     fn has_commit(&self, _: &CommitSha) -> Result<bool, CheckoutError> {
         Ok(true)
     }
