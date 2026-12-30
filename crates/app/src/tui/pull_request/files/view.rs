@@ -696,23 +696,25 @@ fn orphan_rows(drafts: &[&DraftComment], commit: &CommitSha, width: usize) -> Ve
 }
 
 /// What the host says about a thread, for its first comment's header:
+/// off the diff's lines, whether it's outdated or on the whole file; then
 /// who resolved it (anyone who can push, the pull request's author too, so
-/// it's shown, never hidden), or that it couldn't say; and, off the diff's
-/// lines, whether it's outdated or on the whole file.
+/// it's shown, never hidden), or that it couldn't say. The resolver comes
+/// last, so on a narrow pane only their name is cut.
 fn thread_marks(thread: &ReviewThread) -> Vec<Span<'static>> {
-    let mut marks = match &thread.resolution {
-        Resolution::Resolved { by } => {
-            vec![Span::raw(format!("✓ resolved by {}", plain(by))).green()]
-        }
-        Resolution::Unknown => vec![Span::raw("resolution unknown").dark_gray()],
-        Resolution::Open => Vec::new(),
-    };
+    let mut marks = Vec::new();
     if thread.anchor.is_none() {
         match thread.outdated {
             Some(true) => marks.push(Span::raw("outdated").dark_gray()),
             Some(false) => marks.push(Span::raw("on the whole file").dark_gray()),
             None => {}
         }
+    }
+    match &thread.resolution {
+        Resolution::Resolved { by } => {
+            marks.push(Span::raw(format!("✓ resolved by {}", plain(by))).green());
+        }
+        Resolution::Unknown => marks.push(Span::raw("resolution unknown").dark_gray()),
+        Resolution::Open => {}
     }
     marks
 }
@@ -1114,6 +1116,8 @@ mod tests {
         }
         pr.threads[0].resolution = Resolution::Unknown;
         pr.threads[1].resolution = Resolution::Resolved { by: long.into() };
+        // Resolved too: the reason it's off the diff must still show.
+        pr.threads[2].resolution = Resolution::Resolved { by: long.into() };
         let buffer = buffer(&app_with(pr), 80, 40);
         let shown: Vec<String> = (0..buffer.area.height)
             .map(|y| {
@@ -1132,7 +1136,9 @@ mod tests {
             "{shown:#?}"
         );
         assert!(
-            shown.iter().any(|r| r.contains("│    outdated ")),
+            shown
+                .iter()
+                .any(|r| r.contains("│    outdated · ✓ resolved by")),
             "on its own row: {shown:#?}"
         );
     }
