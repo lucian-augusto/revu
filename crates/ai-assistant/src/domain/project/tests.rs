@@ -453,34 +453,32 @@ fn only_whole_folders_are_shared() {
         ("ab/c", "a/c", ""),
         ("\u{e9}/a", "\u{e8}/a", ""),
     ] {
-        let bytes = shared_folders(before, path.as_bytes());
-        assert_eq!(&path[..bytes], shared, "{path} after {before}");
+        assert_eq!(
+            &path[..shared_folders(before, path)],
+            shared,
+            "{path} after {before}"
+        );
     }
 }
 
 #[test]
-fn a_deep_folders_names_are_checked_once() {
-    // Counted, not timed, so a slow machine can't fail it.
-    let folders = "d/".repeat(2000);
-    let mut names = Names::default();
-    let mut checked = |name: &str| {
-        let path = format!("{folders}{name}");
-        names.check(path.as_bytes()).map(|(_, checked)| checked)
+fn a_deep_tree_takes_few_steps_for_each_file() {
+    // Steps, not seconds, so a slow machine can't fail it.
+    let steps = |names: &[&str]| {
+        let folders = "d/".repeat(2000);
+        let files = names.iter().map(|n| file(&format!("{folders}{n}"), 1));
+        plan_in_steps(&tree(files.collect()), &CopyLimits::default()).1
     };
-    assert_eq!(checked("a"), Ok(2001), "all new");
-    assert_eq!(checked("b"), Ok(1), "in the same folder");
-    assert_eq!(checked("c/a"), Ok(2), "a new one in it");
-}
-
-#[test]
-fn a_deep_folder_is_looked_up_once() {
-    let folders = "d/".repeat(2000);
-    let mut taken = HashMap::new();
-    let mut looked_up = |name: &str| {
-        let path = ProjectPath::parse(format!("{folders}{name}").as_bytes()).unwrap();
-        claim(&mut taken, &path)
-    };
-    assert_eq!(looked_up("a"), Some(2000), "all new");
-    assert_eq!(looked_up("b"), Some(1), "known since the first");
-    assert_eq!(looked_up("c/a"), Some(2), "a new one in a known one");
+    // The first file's names and folders are all new. Another one there
+    // takes two: its name, and the folder both are in.
+    assert_eq!(steps(&["a"]), 2001 + 2000);
+    assert_eq!(steps(&["a", "b", "c"]), 2001 + 2000 + 2 + 2);
+    // One left out for a name takes one, whether that's its own name or a
+    // folder's, and whether or not a file there passed.
+    assert_eq!(steps(&["x.", "y.", "z."]), 2001 + 1 + 1);
+    assert_eq!(
+        steps(&[".claude/a", ".claude/b", ".claude/c"]),
+        2001 + 1 + 1
+    );
+    assert_eq!(steps(&["a", ".claude/b", "c"]), 2001 + 2000 + 1 + 2);
 }

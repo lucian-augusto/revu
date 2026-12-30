@@ -53,17 +53,11 @@ pub struct ProjectPath(String);
 
 impl ProjectPath {
     pub fn parse(bytes: &[u8]) -> Result<Self, PathProblem> {
-        Self::parse_after(bytes, 0)
-    }
-
-    /// As [`ProjectPath::parse`], when the first `checked` bytes are
-    /// folders that passed already.
-    fn parse_after(bytes: &[u8], checked: usize) -> Result<Self, PathProblem> {
         let path = std::str::from_utf8(bytes).map_err(|_| PathProblem::NotUtf8)?;
         if path.is_empty() {
             return Err(PathProblem::Climbs);
         }
-        for part in path[checked..].split('/') {
+        for part in path.split('/') {
             check_part(part)?;
         }
         Ok(Self(path.to_owned()))
@@ -248,6 +242,12 @@ pub struct CopyPlan {
 
 /// Which of `tree`'s entries to copy, within `limits`.
 pub fn plan(tree: &Tree, limits: &CopyLimits) -> CopyPlan {
+    plan_in_steps(tree, limits).0
+}
+
+/// The plan, and the steps it took: names checked and folders looked up. A
+/// few for each entry, however deep the tree is, which tests hold it to.
+fn plan_in_steps(tree: &Tree, limits: &CopyLimits) -> (CopyPlan, usize) {
     let mut plan = CopyPlan {
         more: tree.more,
         ..CopyPlan::default()
@@ -259,10 +259,11 @@ pub fn plan(tree: &Tree, limits: &CopyLimits) -> CopyPlan {
     // times their bytes.
     let mut taken: HashMap<String, bool> = HashMap::new();
     let mut names = Names::default();
+    let mut looked_up = 0;
     for entry in &tree.entries {
         let mut leave = |why| plan.left_out.push(LeftOut::new(&entry.path, why));
         let path = match names.check(&entry.path) {
-            Ok((path, _)) => path,
+            Ok(path) => path,
             Err(why) => {
                 leave(why);
                 continue;
@@ -289,59 +290,70 @@ pub fn plan(tree: &Tree, limits: &CopyLimits) -> CopyPlan {
             leave(Left::Total);
             continue;
         }
-        if claim(&mut taken, &path).is_none() {
+        let Some(folders) = claim(&mut taken, &path) else {
             leave(Left::Clash);
             continue;
-        }
+        };
+        looked_up += folders;
         plan.bytes += entry.size;
         plan.files.push((path, entry.clone()));
     }
-    plan
+    (plan, names.checked + looked_up)
 }
 
 /// Checks the names in paths. git lists a folder's entries together, so
 /// each folder's name is checked once, not for each file in it.
 #[derive(Default)]
 struct Names {
-    /// The last path whose names all passed.
+    /// The last path, as far as its names passed: whole, or the folders
+    /// before the first name that didn't.
     passed: String,
+    /// How many names were checked.
+    checked: usize,
 }
 
 impl Names {
-    /// `bytes` as a path to copy, and how many of its names were checked:
-    /// those after the folders it shares with the last one that passed. Or
-    /// why it's left out.
-    fn check(&mut self, bytes: &[u8]) -> Result<(ProjectPath, usize), Left> {
-        let shared = shared_folders(&self.passed, bytes);
-        let path = ProjectPath::parse_after(bytes, shared).map_err(Left::Path)?;
-        let new = &path.as_str()[shared..];
-        if is_agent_config(new) {
-            return Err(Left::AgentConfig);
+    /// `bytes` as a path to copy, or why it's left out. Its names are
+    /// checked from the top, but for the folders known to pass.
+    fn check(&mut self, bytes: &[u8]) -> Result<ProjectPath, Left> {
+        let path = std::str::from_utf8(bytes).map_err(|_| Left::Path(PathProblem::NotUtf8))?;
+        let mut good = shared_folders(&self.passed, path);
+        for name in path[good..].split('/') {
+            self.checked += 1;
+            if let Err(why) = check_name(name) {
+                path[..good].clone_into(&mut self.passed);
+                return Err(why);
+            }
+            good += name.len() + 1;
         }
-        let checked = new.split('/').count();
-        path.as_str().clone_into(&mut self.passed);
-        Ok((path, checked))
+        path.clone_into(&mut self.passed);
+        Ok(ProjectPath(path.to_owned()))
     }
 }
 
+/// A name in a path to copy: safe to create, and not one an agent loads.
+fn check_name(name: &str) -> Result<(), Left> {
+    check_part(name).map_err(Left::Path)?;
+    if is_agent_config(name) {
+        return Err(Left::AgentConfig);
+    }
+    Ok(())
+}
+
 /// How many bytes of `path` are folders that `before` is in too.
-fn shared_folders(before: &str, path: &[u8]) -> usize {
-    let same = before.bytes().zip(path).take_while(|(a, b)| a == *b);
-    path[..same.count()]
+fn shared_folders(before: &str, path: &str) -> usize {
+    let same = before.bytes().zip(path.bytes()).take_while(|(a, b)| a == b);
+    path.as_bytes()[..same.count()]
         .iter()
         .rposition(|b| *b == b'/')
         .map_or(0, |slash| slash + 1)
 }
 
-/// Whether `path` is one an agent may load as instructions or settings,
-/// in any case: `CLAUDE.md`, `CLAUDE.local.md` or `.mcp.json` at any
-/// depth, or anything with a `.claude` part.
-fn is_agent_config(path: &str) -> bool {
-    path.split('/').map(fold).any(|part| {
-        [".claude", "claude.md", "claude.local.md", ".mcp.json"]
-            .iter()
-            .any(|name| part == *name)
-    })
+/// Whether an agent may load what has this name, or is in a folder with
+/// it, as instructions or settings: `CLAUDE.md`, `CLAUDE.local.md`,
+/// `.mcp.json` or `.claude`, in any case.
+fn is_agent_config(name: &str) -> bool {
+    [".claude", "claude.md", "claude.local.md", ".mcp.json"].contains(&fold(name).as_str())
 }
 
 /// `text` as a disk that ignores case may see it: `ſ` is `s`, `ß` and `ẞ`
