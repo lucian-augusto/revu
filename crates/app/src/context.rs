@@ -152,7 +152,7 @@ fn when(at: Timestamp) -> String {
 mod tests {
     use revu_ai_assistant::domain::{Ask, Nonce, PromptPolicy};
     use revu_kernel::DiffSide;
-    use revu_pull_requests::domain::{Gap, Patch, ReviewThread};
+    use revu_pull_requests::domain::{Gap, Patch, Resolution, ReviewThread};
 
     use super::*;
     use crate::tui::fixtures::{PATCH, inline, review as a_review, with_files};
@@ -209,6 +209,9 @@ mod tests {
         ));
         pr.threads = vec![
             ReviewThread {
+                resolution: Resolution::Unknown,
+                outdated: None,
+                whole_file: None,
                 path: "src/limits.rs".into(),
                 anchor: inline(
                     1,
@@ -232,6 +235,9 @@ mod tests {
                 ],
             },
             ReviewThread {
+                resolution: Resolution::Unknown,
+                outdated: None,
+                whole_file: None,
                 path: "src/limits.rs".into(),
                 anchor: inline(
                     3,
@@ -245,6 +251,9 @@ mod tests {
                 comments: vec![inline(3, None, "octo", "Gone?", "src/limits.rs", None)],
             },
             ReviewThread {
+                resolution: Resolution::Unknown,
+                outdated: None,
+                whole_file: None,
                 path: "src/old.rs".into(),
                 anchor: None,
                 comments: vec![inline(4, None, "octo", "Old.", "src/old.rs", None)],
