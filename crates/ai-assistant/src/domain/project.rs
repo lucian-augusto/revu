@@ -253,26 +253,21 @@ pub fn plan(tree: &Tree, limits: &CopyLimits) -> CopyPlan {
         ..CopyPlan::default()
     };
     // Each path as a disk that ignores case sees it: a file, or a folder
-    // some file is in.
+    // some file is in. Whole paths, yet bounded: folders count against the
+    // tree's limit, and no path is over `MAX_PATH_BYTES`. By default
+    // that's 20,000 of 4 KiB, 80 MB, or 240 in letters that fold to three
+    // times their bytes.
     let mut taken: HashMap<String, bool> = HashMap::new();
-    // The last path whose names all passed: git lists a folder's entries
-    // together, so each folder's name is checked once, not for each file.
-    let mut passed = String::new();
+    let mut names = Names::default();
     for entry in &tree.entries {
         let mut leave = |why| plan.left_out.push(LeftOut::new(&entry.path, why));
-        let checked = shared_folders(&passed, &entry.path);
-        let path = match ProjectPath::parse_after(&entry.path, checked) {
-            Ok(path) => path,
-            Err(problem) => {
-                leave(Left::Path(problem));
+        let path = match names.check(&entry.path) {
+            Ok((path, _)) => path,
+            Err(why) => {
+                leave(why);
                 continue;
             }
         };
-        if is_agent_config(&path.as_str()[checked..]) {
-            leave(Left::AgentConfig);
-            continue;
-        }
-        path.as_str().clone_into(&mut passed);
         match entry.kind {
             EntryKind::Symlink => {
                 leave(Left::Link);
@@ -302,6 +297,31 @@ pub fn plan(tree: &Tree, limits: &CopyLimits) -> CopyPlan {
         plan.files.push((path, entry.clone()));
     }
     plan
+}
+
+/// Checks the names in paths. git lists a folder's entries together, so
+/// each folder's name is checked once, not for each file in it.
+#[derive(Default)]
+struct Names {
+    /// The last path whose names all passed.
+    passed: String,
+}
+
+impl Names {
+    /// `bytes` as a path to copy, and how many of its names were checked:
+    /// those after the folders it shares with the last one that passed. Or
+    /// why it's left out.
+    fn check(&mut self, bytes: &[u8]) -> Result<(ProjectPath, usize), Left> {
+        let shared = shared_folders(&self.passed, bytes);
+        let path = ProjectPath::parse_after(bytes, shared).map_err(Left::Path)?;
+        let new = &path.as_str()[shared..];
+        if is_agent_config(new) {
+            return Err(Left::AgentConfig);
+        }
+        let checked = new.split('/').count();
+        path.as_str().clone_into(&mut self.passed);
+        Ok((path, checked))
+    }
 }
 
 /// How many bytes of `path` are folders that `before` is in too.

@@ -459,8 +459,21 @@ fn only_whole_folders_are_shared() {
 }
 
 #[test]
-fn a_deep_folder_is_looked_up_once() {
+fn a_deep_folders_names_are_checked_once() {
     // Counted, not timed, so a slow machine can't fail it.
+    let folders = "d/".repeat(2000);
+    let mut names = Names::default();
+    let mut checked = |name: &str| {
+        let path = format!("{folders}{name}");
+        names.check(path.as_bytes()).map(|(_, checked)| checked)
+    };
+    assert_eq!(checked("a"), Ok(2001), "all new");
+    assert_eq!(checked("b"), Ok(1), "in the same folder");
+    assert_eq!(checked("c/a"), Ok(2), "a new one in it");
+}
+
+#[test]
+fn a_deep_folder_is_looked_up_once() {
     let folders = "d/".repeat(2000);
     let mut taken = HashMap::new();
     let mut looked_up = |name: &str| {
