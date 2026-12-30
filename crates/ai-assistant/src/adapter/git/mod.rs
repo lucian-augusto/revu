@@ -32,8 +32,11 @@ use crate::domain::{
 };
 use crate::port::outbound::Checkout;
 
+mod checkouts;
 #[cfg(test)]
 mod tests;
+
+pub use checkouts::GitCheckouts;
 
 /// Config set on every call, ahead of the repository's own.
 const CONFIG: &[&str] = &[
@@ -173,6 +176,10 @@ impl GitCheckout {
 }
 
 impl Checkout for GitCheckout {
+    fn location(&self) -> String {
+        self.dir.display().to_string()
+    }
+
     fn has_commit(&self, commit: &CommitSha) -> Result<bool, CheckoutError> {
         let repo = self.output(&["rev-parse", "--git-dir"])?;
         if !repo.status.success() {

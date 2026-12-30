@@ -98,7 +98,8 @@ crate of its own:
 - **One file per section.** `config/mod.rs` has the path, loading, size limit and error wording; each
   section's file parses its part and maps it to its feature's type: `favourites.rs`, `pr_list.rs` (which
   also saves the sort) and `assistant.rs` (the spending cap per turn: $1.00 unless set, from $0.01 to $20,
-  and never off). Local checkouts (4e) add `checkouts.rs`, which gives the assistant's `Checkouts` port.
+  and never off) and `checkouts.rs` (`[[checkouts]]`: each repository's local clone, a full path or one
+  under `~`, for the assistant's `Checkouts` port; names match without regard to case, as GitHub's do).
 
 ## 3. Inside a feature module (hexagonal)
 
@@ -395,9 +396,10 @@ no second, weaker setup.
   only if it is a folder, never a link) and each file is created only if no entry has its name. A file the disk
   refuses, that way (two Unicode forms of a name on APFS, two cases on a disk that ignores case) or any other (a
   path past macOS' 1,024 bytes), is listed with the reason in `revu/not-written.txt`, unframed like the copy, and
-  the prompt says both are the author's: one file never costs the whole copy. A copy that fails (no such commit
-  in the clone, a corrupt object) shows as revu's note in the transcript, with the `git fetch` that would help,
-  and the review goes on from the diff. A follow-up keeps the folder as it is. A reviewer who stops the turn
+  the prompt says both are the author's: one file never costs the whole copy. revu's note in the transcript
+  says where a copy came from and how much it holds. A copy that fails (no such commit in the clone, a corrupt
+  object, a bare clone) says why instead, with the `git fetch` that would help (`pull/N/head` for the head
+  commit), and the review goes on from the diff. A follow-up keeps the folder as it is. A reviewer who stops the turn
   stops the agent at once, even while it is quiet; a copy already running finishes in the background, unused.
 - So nothing that builds or runs project code (`cargo`, `npm`, `make`, test runners, build scripts) can run either.
 - **`gh` is not available to the agent.** It would give it the user's GitHub identity and a way to post.

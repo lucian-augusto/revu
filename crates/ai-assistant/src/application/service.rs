@@ -5,8 +5,8 @@ use tokio::sync::mpsc;
 
 use crate::application::copy_project;
 use crate::domain::{
-    AgentEvent, AgentTurn, Ask, AssistError, CheckoutError, CopyLimits, Nonce, PromptPolicy,
-    ReviewContext, SessionId,
+    AgentEvent, AgentTurn, Ask, AssistError, CheckoutError, CopyLimits, Nonce, ProjectCopy,
+    PromptPolicy, ReviewContext, SessionId,
 };
 use crate::port::inbound::AssistReview;
 use crate::port::outbound::{Checkout, Checkouts, ReviewAgent};
@@ -87,16 +87,27 @@ fn copy_then_run(
     let runtime = tokio::runtime::Handle::try_current()
         .map_err(|_| AssistError::Start("no async runtime".into()))?;
     let (tx, rx) = mpsc::channel(64);
+    let location = checkout.location();
     runtime.spawn(async move {
         let (base, head) = (turn.context.base.clone(), turn.context.head.clone());
-        let copied = tokio::task::spawn_blocking(move || {
+        let result = tokio::task::spawn_blocking(move || {
             copy_project(&*checkout, base.as_ref(), &head, &limits)
         })
         .await;
-        let copy = match copied {
-            Ok(Ok(copy)) => Some(copy),
+        let copy = match result {
+            Ok(Ok(copy)) => {
+                if tx
+                    .send(AgentEvent::Note(copied(&copy, &location)))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                Some(copy)
+            }
             Ok(Err(error)) => {
-                if tx.send(AgentEvent::Note(not_copied(&error))).await.is_err() {
+                let note = not_copied(&error, &turn.context);
+                if tx.send(AgentEvent::Note(note)).await.is_err() {
                     return;
                 }
                 None
@@ -164,10 +175,35 @@ fn copy_then_run(
     Ok(rx)
 }
 
+/// What was read from where, for the transcript, before the agent
+/// starts: the files it gets. Any the disk then refuses are listed for the
+/// agent, not counted here (#167).
+fn copied(copy: &ProjectCopy, location: &str) -> String {
+    let files = copy.files.len();
+    let mut note = format!(
+        "Read the project from {location}, as of commit {}, for the assistant: {files} file{}",
+        copy.head.short(),
+        if files == 1 { "" } else { "s" }
+    );
+    match copy.left_out {
+        0 => {}
+        n => note.push_str(&format!(", {n} left out (its manifest lists them)")),
+    }
+    if copy.more {
+        note.push_str(", from a tree larger than revu reads");
+    }
+    note.push('.');
+    note
+}
+
 /// Why the project wasn't copied, for the transcript. A missing head
 /// commit says how to fetch it: revu never does.
-fn not_copied(error: &CheckoutError) -> String {
+fn not_copied(error: &CheckoutError, context: &ReviewContext) -> String {
     let fetch = match error {
+        CheckoutError::MissingCommit(commit) if *commit == context.head => format!(
+            " Fetching the pull request (`git fetch <remote> pull/{}/head`) lets revu copy it.",
+            context.id.number()
+        ),
         CheckoutError::MissingCommit(commit) => {
             format!(" Fetching it (`git fetch <remote> {commit}`) lets revu copy it.")
         }
@@ -410,6 +446,10 @@ mod tests {
     }
 
     impl Checkout for OneFile {
+        fn location(&self) -> String {
+            "~/code/api".into()
+        }
+
         fn has_commit(&self, _: &CommitSha) -> Result<bool, CheckoutError> {
             Ok(!self.missing)
         }
@@ -475,7 +515,17 @@ mod tests {
         let agent = Arc::new(FakeAgent::default());
         let assistant = with_clone(agent.clone(), false);
         let events = assistant.ask(&context(), &Ask::FullReview, None).unwrap();
-        assert_eq!(all(events).await, [AgentEvent::Text("ok".into())]);
+        assert_eq!(
+            all(events).await,
+            [
+                AgentEvent::Note(
+                    "Read the project from ~/code/api, as of commit bbbbbbb, for the assistant: \
+                     1 file."
+                        .into()
+                ),
+                AgentEvent::Text("ok".into())
+            ]
+        );
         assert_eq!(*agent.runtime.lock().unwrap(), [true]);
 
         let turns = agent.turns.lock().unwrap();
@@ -515,7 +565,7 @@ mod tests {
         };
         assert!(note.starts_with("The project wasn't copied:"), "{note}");
         assert!(
-            note.contains(&format!("git fetch <remote> {}", "b".repeat(40))),
+            note.contains("(`git fetch <remote> pull/7/head`)"),
             "{note}"
         );
         assert!(note.ends_with("The review uses the diff alone."), "{note}");
@@ -603,6 +653,47 @@ mod tests {
         tokio::task::yield_now().await;
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert!(agent.turns.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_notes_say_what_was_copied_and_what_would_help() {
+        let mut copy = ProjectCopy {
+            head: CommitSha::new("c".repeat(40)).unwrap(),
+            files: vec![],
+            left_out: 0,
+            more: false,
+            manifest: String::new(),
+            commits: String::new(),
+        };
+        assert_eq!(
+            copied(&copy, "/code/api"),
+            "Read the project from /code/api, as of commit ccccccc, for the assistant: 0 files."
+        );
+        copy.left_out = 12;
+        copy.more = true;
+        assert!(
+            copied(&copy, "/code/api").ends_with(
+                "0 files, 12 left out (its manifest lists them), from a tree larger than revu \
+                 reads."
+            ),
+            "{}",
+            copied(&copy, "/code/api")
+        );
+
+        // A missing commit that isn't the head is fetched by its id.
+        let other = CommitSha::new("d".repeat(40)).unwrap();
+        let note = not_copied(&CheckoutError::MissingCommit(other.clone()), &context());
+        assert!(
+            note.contains(&format!("(`git fetch <remote> {other}`)")),
+            "{note}"
+        );
+        // Anything else has nothing to fetch.
+        let note = not_copied(
+            &CheckoutError::MissingFolder("/code/api".into()),
+            &context(),
+        );
+        assert!(!note.contains("git fetch"), "{note}");
+        assert!(note.ends_with("The review uses the diff alone."), "{note}");
     }
 
     #[test]

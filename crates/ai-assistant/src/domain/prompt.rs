@@ -659,6 +659,8 @@ mod tests {
         ProjectCopy {
             head: CommitSha::new("a".repeat(40)).unwrap(),
             files: vec![],
+            left_out: 0,
+            more: false,
             manifest: manifest.into(),
             commits: commits.into(),
         }
