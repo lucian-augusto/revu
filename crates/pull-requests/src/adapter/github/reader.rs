@@ -1,5 +1,7 @@
 //! Reading one pull request from GitHub: its details through GraphQL (the
-//! only API with GitHub's overall review decision), its lists through REST.
+//! only API with GitHub's overall review decision), its lists through REST,
+//! and whether its inline threads are resolved through GraphQL (REST
+//! doesn't say).
 
 use async_trait::async_trait;
 use jiff::Timestamp;
@@ -12,8 +14,8 @@ use serde_json::{Value, json};
 use super::{Commits, GithubPullRequests, latest_ci, review_decision, to_domain_error};
 use crate::domain::{
     Association, ChangedFile, Comment, DELETED_ACCOUNT, FileDiff, FileStatus, Gap, MergeQueueEntry,
-    MergeQueueState, PatchBudget, PullRequestDetails, PullRequestError, PullRequestState, Review,
-    ReviewComment, ReviewState,
+    MergeQueueState, PatchBudget, PullRequestDetails, PullRequestError, PullRequestState,
+    Resolution, Review, ReviewComment, ReviewState, ThreadStatus,
 };
 use crate::port::outbound::{Loaded, PullRequestReader};
 
@@ -30,6 +32,25 @@ query($owner: String!, $name: String!, $number: Int!) {
       author { login }
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
       mergeQueueEntry { position state }
+    }
+  }
+}";
+
+/// A page of the pull request's inline threads: for each, what REST
+/// doesn't say, and its first comment's id, to find it among REST's
+/// (`fullDatabaseId`: `databaseId` is deprecated, as ids outgrew it).
+const THREADS_QUERY: &str = "
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          isResolved isOutdated subjectType
+          resolvedBy { login }
+          comments(first: 1) { nodes { fullDatabaseId } }
+        }
+      }
     }
   }
 }";
@@ -95,6 +116,89 @@ impl PullRequestReader for GithubPullRequests {
         )
         .await
     }
+
+    /// Pages of 100 threads, as many as the inline comments' pages hold.
+    /// The cursor is GitHub's own, passed back as a variable. A page that
+    /// fails after the first keeps what was read, cut short.
+    async fn thread_statuses(
+        &self,
+        id: &PullRequestRef,
+    ) -> Result<Loaded<ThreadStatus>, PullRequestError> {
+        let not_found = || PullRequestError::NotFound(id.to_string());
+        let number = i32::try_from(id.number()).map_err(|_| not_found())?;
+        let mut items = Vec::new();
+        let mut skipped = 0;
+        let mut after: Option<String> = None;
+        for read in 0..DISCUSSION_PAGES {
+            let variables = json!({
+                "owner": id.repo().owner(),
+                "name": id.repo().name(),
+                "number": number,
+                "after": after,
+            });
+            let response = match self
+                .client
+                .graphql::<ThreadsData>(THREADS_QUERY, variables)
+                .await
+            {
+                Ok(response) => response,
+                Err(error) if read > 0 => {
+                    tracing::warn!(%id, %error, "the threads' later pages couldn't be read");
+                    return Ok(loaded(items, true, skipped));
+                }
+                Err(error) => return Err(to_domain_error(error)),
+            };
+            for error in &response.errors {
+                tracing::warn!(%id, %error, "GitHub reported an error with the threads");
+            }
+            let page = match response.data.repository.and_then(|r| r.pull_request) {
+                Some(pull_request) => pull_request.review_threads,
+                None if read > 0 => {
+                    tracing::warn!(%id, "the threads' later pages lost the pull request");
+                    return Ok(loaded(items, true, skipped));
+                }
+                None => return Err(not_found()),
+            };
+            skipped += map_items(page.nodes, status_from, &mut items, "reviewThreads");
+            after = page
+                .page_info
+                .end_cursor
+                .filter(|_| page.page_info.has_next_page);
+            if after.is_none() {
+                return Ok(loaded(items, false, skipped));
+            }
+        }
+        Ok(loaded(items, true, skipped))
+    }
+}
+
+fn loaded<T>(items: Vec<T>, cut: bool, skipped: usize) -> Loaded<T> {
+    if skipped > 0 {
+        tracing::warn!(skipped, "some threads were skipped");
+    }
+    Loaded {
+        items,
+        gap: Gap { cut, skipped },
+    }
+}
+
+/// A thread without its first comment's id can't be found among REST's.
+fn status_from(dto: ThreadDto) -> Option<ThreadStatus> {
+    let first_comment = dto.comments.nodes.first()?.full_database_id.as_ref()?;
+    let first_comment = first_comment.parse().ok()?;
+    let resolution = if dto.is_resolved {
+        Resolution::Resolved {
+            by: login(dto.resolved_by),
+        }
+    } else {
+        Resolution::Open
+    };
+    Some(ThreadStatus {
+        first_comment,
+        resolution,
+        outdated: dto.is_outdated,
+        whole_file: dto.subject_type.as_deref() == Some("FILE"),
+    })
 }
 
 impl GithubPullRequests {
@@ -267,8 +371,11 @@ fn comment_from(dto: CommentDto) -> Option<Comment> {
 }
 
 fn review_comment_from(dto: ReviewCommentDto) -> Option<ReviewComment> {
-    // `line` is null when the comment is outdated or on the whole file.
-    let anchor = dto.line.filter(|line| *line > 0).map(|line| LineAnchor {
+    // `line` is null when the comment is outdated; on the whole file it is
+    // 1, which isn't where the comment is.
+    let on_file = dto.subject_type.as_deref() == Some("file");
+    let line = dto.line.filter(|line| *line > 0 && !on_file);
+    let anchor = line.map(|line| LineAnchor {
         path: dto.path.clone(),
         line,
         side: match dto.side.as_deref() {
@@ -349,6 +456,64 @@ struct DetailsNode {
 }
 
 #[derive(Deserialize)]
+struct ThreadsData {
+    repository: Option<ThreadsRepository>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadsRepository {
+    pull_request: Option<ThreadsPullRequest>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadsPullRequest {
+    review_threads: ThreadPage,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadPage {
+    page_info: PageInfo,
+    /// Read one by one: an unreadable thread is skipped, not the page.
+    nodes: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadDto {
+    is_resolved: bool,
+    is_outdated: bool,
+    /// `LINE` or `FILE`; read as text, so a value GitHub adds later reads
+    /// as not on the whole file instead of failing the thread.
+    subject_type: Option<String>,
+    /// Null when not resolved, or resolved by a deleted account.
+    resolved_by: Option<User>,
+    comments: FirstComments,
+}
+
+#[derive(Deserialize)]
+struct FirstComments {
+    nodes: Vec<FirstComment>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FirstComment {
+    /// The REST id, a `BigInt` GitHub sends as a string; null if it can't
+    /// give it.
+    full_database_id: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct MergeQueueEntryDto {
     position: u32,
     state: String,
@@ -400,6 +565,8 @@ struct ReviewCommentDto {
     path: String,
     line: Option<u32>,
     side: Option<String>,
+    /// `line` or `file`.
+    subject_type: Option<String>,
 }
 
 #[cfg(test)]
@@ -656,6 +823,14 @@ mod tests {
         );
         assert_eq!(anchor(3), None, "line 0 doesn't exist");
         assert_eq!((comments[0].id, comments[0].in_reply_to), (2, Some(1)));
+
+        // GitHub puts a whole-file comment on line 1: it has no line.
+        let mut on_file = comment(json!(1), json!("RIGHT"));
+        on_file["subject_type"] = json!("file");
+        let on_line = comment(json!(1), json!("RIGHT"));
+        let comments = items(json!([on_file, on_line]), review_comment_from);
+        assert_eq!(comments[0].anchor, None, "on the whole file");
+        assert!(comments[1].anchor.is_some());
     }
 
     #[test]

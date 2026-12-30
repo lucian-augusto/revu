@@ -13,7 +13,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 use revu_pull_requests::domain::{
     ChangedFile, DiffLine, FileDiff, FileStatus, Gap, Hunk, LineKind, MAX_PULL_REQUEST_PATCH_BYTES,
-    MAX_PULL_REQUEST_PATCH_LINES, Patch, PullRequest, ReviewThread,
+    MAX_PULL_REQUEST_PATCH_LINES, Patch, PullRequest, Resolution, ReviewThread,
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -504,13 +504,32 @@ impl DiffLayout {
         for thread in threads {
             for (i, comment) in thread.comments.iter().enumerate() {
                 let reply = if i == 0 { "" } else { "↳ " };
-                self.rows.push(DiffRow::Text(Line::from(vec![
+                let mut header = vec![
                     Span::raw(format!("{indent}{reply}")).dark_gray(),
                     Span::raw(plain(&comment.author)).bold(),
                     Span::raw(format!(" ({})", association(comment.association))).dark_gray(),
                     Span::raw(format!(" · {} ago", format::age(comment.created_at, now)))
                         .dark_gray(),
-                ])));
+                ];
+                let marks = if i == 0 {
+                    thread_marks(thread)
+                } else {
+                    Vec::new()
+                };
+                let fits = Line::from(header.clone()).width()
+                    + marks.iter().map(|m| 3 + m.width()).sum::<usize>()
+                    <= width;
+                if fits {
+                    for mark in marks {
+                        header.push(Span::raw(" · ").dark_gray());
+                        header.push(mark);
+                    }
+                    self.rows.push(DiffRow::Text(Line::from(header)));
+                } else {
+                    self.rows.push(DiffRow::Text(Line::from(header)));
+                    self.rows
+                        .extend(mark_rows(marks, indent, width).map(DiffRow::Text));
+                }
                 for block in markdown::blocks(&comment.body, self.key.3) {
                     self.rows.extend(
                         markdown::rows(indent, &block, width)
@@ -671,6 +690,59 @@ fn orphan_rows(drafts: &[&DraftComment], commit: &CommitSha, width: usize) -> Ve
         rows.extend(draft_rows(draft, &place, "  ", width));
     }
     rows
+}
+
+/// What the host says about a thread, for its first comment's header:
+/// off the diff's lines, whether it's outdated or on the whole file, each
+/// only when the host says so (never guessed from the other); then
+/// who resolved it (anyone who can push, the pull request's author too, so
+/// it's shown, never hidden), or that it couldn't say. The resolver comes
+/// last, so on a narrow pane only their name is cut.
+fn thread_marks(thread: &ReviewThread) -> Vec<Span<'static>> {
+    let mut marks = Vec::new();
+    if thread.anchor.is_none() {
+        if thread.outdated == Some(true) {
+            marks.push(Span::raw("outdated").dark_gray());
+        }
+        if thread.whole_file == Some(true) {
+            marks.push(Span::raw("on the whole file").dark_gray());
+        }
+    }
+    match &thread.resolution {
+        Resolution::Resolved { by } => {
+            marks.push(Span::raw(format!("✓ resolved by {}", plain(by))).green());
+        }
+        Resolution::Unknown => marks.push(Span::raw("resolution unknown").dark_gray()),
+        Resolution::Open => {}
+    }
+    marks
+}
+
+/// Marks that don't fit after their header, on rows of their own: a row
+/// is cut at the edge, so a mark that doesn't fit on one starts the next,
+/// and only a mark too wide for a row of its own (a long login) is cut.
+fn mark_rows(
+    marks: Vec<Span<'static>>,
+    indent: &str,
+    width: usize,
+) -> impl Iterator<Item = Line<'static>> {
+    let start = || vec![Span::raw(format!("{indent}  ")).dark_gray()];
+    let mut rows = Vec::new();
+    let mut row = start();
+    for mark in marks {
+        let used = Line::from(row.clone()).width();
+        if row.len() > 1 && used + 3 + mark.width() > width {
+            rows.push(Line::from(std::mem::replace(&mut row, start())));
+        }
+        if row.len() > 1 {
+            row.push(Span::raw(" · ").dark_gray());
+        }
+        row.push(mark);
+    }
+    if row.len() > 1 {
+        rows.push(Line::from(row));
+    }
+    rows.into_iter()
 }
 
 /// "line 12", or "old line 12" for a removed line.
@@ -1027,6 +1099,134 @@ mod tests {
         assert!(row_after(&rows, "cy (member)").contains("│ Stale remark"));
     }
 
+    /// bo's thread is first (the removed line), then mona's, then cy's.
+    #[test]
+    fn threads_say_whether_they_are_resolved() {
+        use revu_pull_requests::domain::Resolution;
+
+        let mut pr = fixtures::with_comments(42);
+        pr.threads[0].resolution = Resolution::Unknown;
+        pr.threads[1].resolution = Resolution::Resolved { by: "hubot".into() };
+        let rows = rows(&app_with(pr));
+        let row = |who: &str| {
+            rows.iter()
+                .find(|r| r.contains(who))
+                .unwrap_or_else(|| panic!("no {who}:\n{}", rows.join("\n")))
+                .clone()
+        };
+        assert!(
+            row("mona (member)").contains("· ✓ resolved by hubot"),
+            "{rows:#?}"
+        );
+        assert!(
+            !row("↳ octocat").contains("resolved"),
+            "only on the first: {rows:#?}"
+        );
+        assert!(
+            row("bo (member)").contains("· resolution unknown"),
+            "{rows:#?}"
+        );
+        assert!(!row("cy (member)").contains("resolved"), "open: {rows:#?}");
+    }
+
+    /// A text row is cut at the edge: marks that don't fit after the header
+    /// get a row of their own, so "unknown" never looks open.
+    #[test]
+    fn marks_that_dont_fit_get_their_own_row() {
+        use revu_pull_requests::domain::Resolution;
+
+        let long = "a-login-thirty-nine-characters-long-xyz";
+        let mut pr = fixtures::with_comments(42);
+        for thread in &mut pr.threads {
+            thread.comments[0].author = long.into();
+        }
+        pr.threads[0].resolution = Resolution::Unknown;
+        pr.threads[1].resolution = Resolution::Resolved { by: long.into() };
+        // Resolved too, and on the whole file: the reason it's off the diff
+        // and that it's resolved must both still show.
+        pr.threads[2].resolution = Resolution::Resolved { by: long.into() };
+        pr.threads[2].whole_file = Some(true);
+        let buffer = buffer(&app_with(pr), 80, 40);
+        let shown: Vec<String> = (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect()
+            })
+            .collect();
+        assert!(
+            shown.iter().any(|r| r.contains("resolution unknown")),
+            "{shown:#?}"
+        );
+        // The state shows; at this width the login itself is cut.
+        assert!(
+            shown.iter().any(|r| r.contains("✓ resolved by a-login")),
+            "{shown:#?}"
+        );
+        assert!(
+            shown
+                .iter()
+                .any(|r| r.contains("│    outdated · on the whole file")),
+            "on its own row: {shown:#?}"
+        );
+        // Marks that don't fit on that row either start the next one.
+        let resolved_rows = shown
+            .iter()
+            .filter(|r| {
+                r.split('│')
+                    .any(|cell| cell.trim_start().starts_with("✓ resolved by a-login"))
+            })
+            .count();
+        assert_eq!(resolved_rows, 2, "{shown:#?}");
+    }
+
+    #[test]
+    fn threads_not_on_a_line_say_why() {
+        let mut pr = fixtures::with_comments(42);
+        assert!(row_after(&rows(&app_with(pr.clone())), "not on a line").contains("· outdated"));
+        // A line thread whose line REST no longer has, though GraphQL, read
+        // a moment apart, still says it isn't outdated: no reason is made up.
+        pr.threads[2].outdated = Some(false);
+        let cy = row_after(&rows(&app_with(pr.clone())), "not on a line");
+        assert!(
+            !cy.contains("whole file") && !cy.contains("outdated"),
+            "{cy}"
+        );
+        pr.threads[2].whole_file = Some(true);
+        let shown = rows(&app_with(pr.clone()));
+        assert!(
+            row_after(&shown, "not on a line").contains("· on the whole file"),
+            "{shown:#?}"
+        );
+        // GitHub didn't say: neither.
+        pr.threads[2].outdated = None;
+        pr.threads[2].whole_file = None;
+        let cy = row_after(&rows(&app_with(pr)), "not on a line");
+        assert!(
+            !cy.contains("outdated") && !cy.contains("whole file"),
+            "{cy}"
+        );
+    }
+
+    /// `r` brings a new resolution in, though nothing else changed.
+    #[test]
+    fn a_reload_shows_a_new_resolution() {
+        use revu_pull_requests::domain::Resolution;
+
+        let mut pr = fixtures::with_comments(42);
+        let mut app = app_with(pr.clone());
+        assert!(!text(&app).contains("resolved by"));
+        pr.threads[1].resolution = Resolution::Resolved { by: "hubot".into() };
+        update(
+            &mut app,
+            Msg::PullRequestLoaded {
+                id: fixtures::id(42),
+                result: Ok(Box::new(pr)),
+            },
+        );
+        assert!(text(&app).contains("✓ resolved by hubot"), "{}", text(&app));
+    }
+
     #[test]
     fn c_hides_comments_and_says_how_many() {
         let mut app = app_with(fixtures::with_comments(42));
@@ -1223,8 +1423,14 @@ mod tests {
                 None,
             ),
         ]);
+        pr.threads[0].resolution = revu_pull_requests::domain::Resolution::Resolved {
+            by: hostile::text("«rb»"),
+        };
         let app = app_with(pr);
-        hostile::assert_safe(&buffer(&app, 160, 30), &["«ia»", "«ib»", "«oa»", "«ob»"]);
+        hostile::assert_safe(
+            &buffer(&app, 160, 30),
+            &["«ia»", "«ib»", "«oa»", "«ob»", "«rb»"],
+        );
     }
 
     fn key(app: &mut App, code: crossterm::event::KeyCode, control: bool) {
