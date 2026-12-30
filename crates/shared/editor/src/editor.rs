@@ -32,8 +32,8 @@ pub struct Editor {
     invisible: fn(char) -> bool,
     tab: usize,
     max_chars: Option<usize>,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     /// The kind of the last edit, so a run of typing undoes as one step.
     last_edit: Option<EditKind>,
     /// Set by the view each time it draws.
@@ -42,10 +42,42 @@ pub struct Editor {
     pub(crate) top: Cell<usize>,
 }
 
+/// One undo step: the edits it made, in order, and the cursor to put back
+/// once they are undone (or, on the redo stack, redone). It holds only what
+/// was typed or removed, never a copy of the whole text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Snapshot {
-    text: String,
+struct Step {
+    edits: Vec<Edit>,
     cursor: usize,
+}
+
+/// `removed` replaced by `inserted`, at byte `at`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Edit {
+    at: usize,
+    removed: String,
+    inserted: String,
+}
+
+impl Edit {
+    /// Take in the edit that follows this one, if it continues it: typing
+    /// on after the inserted text, Backspace just before it, Delete at it.
+    fn absorb(&mut self, range: &Range<usize>, removed: &str, inserted: &str) -> bool {
+        let end = self.at + self.inserted.len();
+        if removed.is_empty() && range.start == end {
+            self.inserted.push_str(inserted);
+        } else if !self.inserted.is_empty() || !inserted.is_empty() {
+            return false;
+        } else if range.end == self.at {
+            self.removed.insert_str(0, removed);
+            self.at = range.start;
+        } else if range.start == self.at {
+            self.removed.push_str(removed);
+        } else {
+            return false;
+        }
+        true
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +131,10 @@ impl Editor {
         self.max_chars = Some(max);
         self.text = truncate(&self.text, max).0;
         self.cursor = self.cursor.min(self.text.len());
+        // The steps' byte offsets were for the text before it was cut.
+        self.undo.clear();
+        self.redo.clear();
+        self.last_edit = None;
         self
     }
 
@@ -256,25 +292,33 @@ impl Editor {
     }
 
     fn undo(&mut self) -> bool {
-        let Some(snapshot) = self.undo.pop() else {
+        let Some(step) = self.undo.pop() else {
             return false;
         };
-        self.redo.push(self.snapshot());
-        self.restore(snapshot);
+        for edit in step.edits.iter().rev() {
+            let range = edit.at..edit.at + edit.inserted.len();
+            self.text.replace_range(range, &edit.removed);
+        }
+        let step = self.restore(step);
+        self.redo.push(step);
         true
     }
 
     fn redo(&mut self) -> bool {
-        let Some(snapshot) = self.redo.pop() else {
+        let Some(step) = self.redo.pop() else {
             return false;
         };
-        self.undo.push(self.snapshot());
-        self.restore(snapshot);
+        for edit in &step.edits {
+            let range = edit.at..edit.at + edit.removed.len();
+            self.text.replace_range(range, &edit.inserted);
+        }
+        let step = self.restore(step);
+        self.undo.push(step);
         true
     }
 
-    /// Save the text before an edit, unless it continues a run of the same
-    /// kind of edit.
+    /// Start a new undo step before an edit, unless it continues a run of
+    /// the same kind of edit.
     fn record(&mut self, kind: Option<EditKind>) {
         if kind.is_some() && kind == self.last_edit {
             return;
@@ -282,26 +326,38 @@ impl Editor {
         if self.undo.len() == MAX_UNDO {
             self.undo.remove(0);
         }
-        self.undo.push(self.snapshot());
+        self.undo.push(Step {
+            edits: Vec::new(),
+            cursor: self.cursor,
+        });
         self.redo.clear();
         self.last_edit = kind;
     }
 
-    fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            text: self.text.clone(),
-            cursor: self.cursor,
-        }
-    }
-
-    fn restore(&mut self, snapshot: Snapshot) {
-        self.text = snapshot.text;
-        self.cursor = snapshot.cursor;
+    /// Put back `step`'s cursor once its edits are applied, and return it
+    /// for the other stack, with the cursor to put back from there.
+    fn restore(&mut self, step: Step) -> Step {
+        let cursor = std::mem::replace(&mut self.cursor, step.cursor);
         self.goal = None;
         self.last_edit = None;
+        Step { cursor, ..step }
     }
 
+    /// Edit the text, as part of the undo step [`Self::record`] started.
     fn replace(&mut self, range: Range<usize>, with: &str) {
+        let removed = &self.text[range.clone()];
+        if let Some(step) = self.undo.last_mut()
+            && !step
+                .edits
+                .last_mut()
+                .is_some_and(|edit| edit.absorb(&range, removed, with))
+        {
+            step.edits.push(Edit {
+                at: range.start,
+                removed: removed.to_owned(),
+                inserted: with.to_owned(),
+            });
+        }
         self.text.replace_range(range.clone(), with);
         self.cursor = range.start + with.len();
         self.goal = None;
@@ -660,5 +716,129 @@ mod tests {
         editor.set_text("new");
         assert_eq!(shown(&editor), "new|");
         assert!(!editor.apply(Undo));
+    }
+
+    /// Bytes the undo history holds, besides its fixed overhead.
+    fn history_bytes(editor: &Editor) -> usize {
+        editor
+            .undo
+            .iter()
+            .chain(&editor.redo)
+            .flat_map(|step| &step.edits)
+            .map(|edit| edit.removed.len() + edit.inserted.len())
+            .sum()
+    }
+
+    #[test]
+    fn undo_keeps_the_edits_not_the_text() {
+        // #57: 200 steps on ~60,000 characters took 17.7 MiB as copies.
+        // Here, as copies, 200 steps on 12,000 characters would be 2.4 MB.
+        let mut editor = Editor::new().with_text(&"lorem ipsum ".repeat(1_000));
+        editor.apply(Top);
+        // A word and the space after it are a step each.
+        for _ in 0..100 {
+            typed(&mut editor, "word ");
+        }
+        assert_eq!(editor.undo.len(), 200);
+        assert_eq!(history_bytes(&editor), 100 * 5);
+        for _ in 0..100 {
+            editor.apply(Undo);
+        }
+        assert_eq!(history_bytes(&editor), 100 * 5, "undone steps move, whole");
+    }
+
+    #[test]
+    fn a_run_of_typing_or_erasing_is_one_edit() {
+        let mut editor = at("abc|");
+        typed(&mut editor, "defg");
+        run(&mut editor, &[Backspace; 3]);
+        run(&mut editor, &[Left, Left, Delete, Delete]);
+        let edits: Vec<usize> = editor.undo.iter().map(|s| s.edits.len()).collect();
+        assert_eq!(edits, [1, 1, 1]);
+        assert_eq!(run(&mut editor, &[Undo]), "ab|cd");
+        assert_eq!(run(&mut editor, &[Undo]), "abcdefg|");
+        assert_eq!(run(&mut editor, &[Undo]), "abc|");
+    }
+
+    #[test]
+    fn cutting_the_text_to_a_limit_forgets_the_undo_history() {
+        let mut editor = at("abc|");
+        typed(&mut editor, "def");
+        let mut editor = editor.with_max_chars(2);
+        assert!(!editor.apply(Undo), "its offsets were for the longer text");
+        assert_eq!(shown(&editor), "ab|");
+    }
+
+    /// Random edits of every kind, characters that merge with their
+    /// neighbours included: each undo goes back to the text and cursor
+    /// before its step, and each redo forward again.
+    #[test]
+    fn undo_and_redo_retrace_any_edits() {
+        let pieces = [
+            "a",
+            " ",
+            "\n",
+            "é",
+            "\u{301}",
+            "👍",
+            "\u{1F3FD}",
+            "\u{200D}",
+            "中",
+            "\t",
+        ];
+        let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % n as u64).unwrap()
+        };
+        for _ in 0..50 {
+            let mut editor = Editor::new().with_text("start\nhere");
+            // The text and cursor before each step.
+            let mut before = Vec::new();
+            for _ in 0..150 {
+                let state = shown(&editor);
+                let steps = editor.undo.len();
+                match next(14) {
+                    0..=3 => typed(&mut editor, pieces[next(pieces.len())]),
+                    4 => {
+                        let paste: String =
+                            (0..next(4)).map(|_| pieces[next(pieces.len())]).collect();
+                        editor.insert_str(&paste);
+                    }
+                    5 => _ = editor.apply(Backspace),
+                    6 => _ = editor.apply(Delete),
+                    7 => _ = editor.apply(DeleteWordBefore),
+                    8 => _ = editor.apply(DeleteWordAfter),
+                    9 => _ = editor.apply(DeleteToLineStart),
+                    10 => _ = editor.apply(DeleteToLineEnd),
+                    11 => _ = editor.apply(Left),
+                    12 => _ = editor.apply(WordRight),
+                    _ => _ = editor.apply(Up),
+                }
+                if editor.undo.len() > steps {
+                    before.push(state);
+                }
+            }
+            assert!(
+                (40..MAX_UNDO).contains(&editor.undo.len()),
+                "{}",
+                editor.undo.len()
+            );
+            let last = shown(&editor);
+            let mut after = before[1..].to_vec();
+            after.push(last);
+            for i in (0..before.len()).rev() {
+                assert!(editor.apply(Undo));
+                assert_eq!(shown(&editor), before[i], "undo of step {i}");
+            }
+            assert!(!editor.apply(Undo));
+            for (i, expected) in after.iter().enumerate() {
+                assert!(editor.apply(Redo));
+                assert_eq!(&shown(&editor), expected, "redo of step {i}");
+            }
+            assert!(!editor.apply(Redo));
+        }
     }
 }

@@ -3,3 +3,4 @@
 
 pub mod claude_code;
 pub mod git;
+pub mod project_files;

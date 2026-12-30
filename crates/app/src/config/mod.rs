@@ -9,9 +9,11 @@
 //! ([`save_sort`]). Only those keys change; the rest of the file stays as the
 //! user wrote it.
 //!
-//! One file per section: `favourites.rs`, `pr_list.rs` and `assistant.rs`.
+//! One file per section: `favourites.rs`, `pr_list.rs`, `assistant.rs` and
+//! `checkouts.rs`.
 
 mod assistant;
+mod checkouts;
 mod favourites;
 mod pr_list;
 
@@ -25,6 +27,7 @@ use revu_pull_requests::domain::{Favourites, InboxSort};
 use serde::Deserialize;
 
 pub use assistant::{Assistant, CostCap};
+pub use checkouts::Checkouts;
 pub use pr_list::save_sort;
 
 /// A config file larger than this is refused: it's a handful of lines.
@@ -39,6 +42,8 @@ pub struct Config {
     pub sort: InboxSort,
     /// The AI assistant's limits.
     pub assistant: Assistant,
+    /// The reviewer's local clones, for the assistant to copy from.
+    pub checkouts: Checkouts,
 }
 
 /// Where the config file is looked for: `$XDG_CONFIG_HOME/revu/config.toml`,
@@ -94,6 +99,7 @@ pub(crate) fn parse(text: &str) -> anyhow::Result<Config> {
         favourites: favourites::read(&file.favourites)?,
         sort: pr_list::read(&file.pr_list),
         assistant: assistant::read(&file.assistant, text)?,
+        checkouts: checkouts::read(&file.checkouts, dirs::home_dir().as_deref())?,
     })
 }
 
@@ -107,6 +113,8 @@ struct File {
     pr_list: pr_list::Section,
     #[serde(default)]
     assistant: assistant::Section,
+    #[serde(default)]
+    checkouts: Vec<checkouts::Entry>,
 }
 
 #[cfg(test)]

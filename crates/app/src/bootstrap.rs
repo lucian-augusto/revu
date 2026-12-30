@@ -6,10 +6,13 @@ use std::time::Instant;
 
 use anyhow::Context;
 
-use crate::config::{Assistant, Config, CostCap};
+use crate::config::{Assistant, Checkouts, Config, CostCap};
 use revu_ai_assistant::adapter::claude_code::{ClaudeCode, Limits};
+use revu_ai_assistant::adapter::git::GitCheckouts;
 use revu_ai_assistant::application::AssistantService;
+use revu_ai_assistant::domain::CopyLimits;
 use revu_ai_assistant::port::inbound::AssistReview;
+use revu_ai_assistant::port::outbound::ReviewAgent;
 use revu_github::{ChainTokenSource, GithubClient};
 use revu_pull_requests::adapter::GithubPullRequests;
 use revu_pull_requests::application::{PullRequestInspector, PullRequestService};
@@ -64,10 +67,10 @@ pub fn wire_with(github: GithubClient, config: Config) -> Services {
     let pull_request = Arc::new(PullRequestInspector::new(pull_requests));
     // `claude` from PATH, checked on the first turn, not now: revu runs
     // without it until the assistant is asked for.
-    let assistant = Arc::new(AssistantService::new(Arc::new(ClaudeCode::new(
-        "claude",
-        limits(&config.assistant),
-    ))));
+    let assistant = Arc::new(assistant(
+        Arc::new(ClaudeCode::new("claude", limits(&config.assistant))),
+        &config.checkouts,
+    ));
 
     Services {
         inbox,
@@ -76,6 +79,15 @@ pub fn wire_with(github: GithubClient, config: Config) -> Services {
         assistant,
         cost_cap: config.assistant.max_cost_per_turn,
     }
+}
+
+/// The assistant, with `agent` and the reviewer's clones: a repository
+/// with one gets the project copied on each full review.
+fn assistant(agent: Arc<dyn ReviewAgent>, checkouts: &Checkouts) -> AssistantService {
+    AssistantService::new(agent).with_checkouts(
+        Arc::new(GitCheckouts::new(checkouts.clones().to_vec())),
+        CopyLimits::default(),
+    )
 }
 
 /// The assistant's limits: the config's spending cap, the adapter's time and
@@ -89,8 +101,51 @@ fn limits(config: &Assistant) -> Limits {
 
 #[cfg(test)]
 mod tests {
+    use revu_ai_assistant::domain::{AgentEvent, AgentTurn, Ask, AssistError, SessionId};
+    use tokio::sync::mpsc;
+
     use super::*;
     use crate::config::CostCap;
+    use crate::context::review_context;
+    use crate::tui::fixtures;
+
+    /// An agent that starts and says nothing.
+    struct Quiet;
+
+    impl ReviewAgent for Quiet {
+        fn run(&self, _: AgentTurn) -> Result<mpsc::Receiver<AgentEvent>, AssistError> {
+            Ok(mpsc::channel(1).1)
+        }
+
+        fn close(&self, _: &SessionId) {}
+    }
+
+    /// The first event of a full review of the fixture pull request
+    /// (`acme/api`), with `config` as the config file.
+    async fn first_event(config: &str) -> Option<AgentEvent> {
+        let config = crate::config::parse(config).unwrap();
+        let assistant = assistant(Arc::new(Quiet), &config.checkouts);
+        let context = review_context(&fixtures::pull_request(1));
+        let mut events = assistant.ask(&context, &Ask::FullReview, None).unwrap();
+        events.recv().await
+    }
+
+    #[tokio::test]
+    async fn a_configured_clone_reaches_the_assistant() {
+        // A folder that isn't there: the copy is tried, and says why not.
+        let missing = std::env::temp_dir().join("revu-no-such-clone");
+        let config = format!(
+            "[[checkouts]]\nrepo = \"ACME/api\"\npath = {:?}\n",
+            missing.display().to_string()
+        );
+        let Some(AgentEvent::Note(note)) = first_event(&config).await else {
+            panic!("no note");
+        };
+        assert!(note.starts_with("The project wasn't copied:"), "{note}");
+        // No clone for the repository: no copy, and nothing said.
+        let other = config.replace("ACME/api", "acme/web");
+        assert_eq!(first_event(&other).await, None);
+    }
 
     #[test]
     fn the_configured_cap_is_the_agents() {

@@ -116,6 +116,7 @@ mod tests {
                 is_draft: false,
                 base_branch: "main".into(),
                 head_branch: "topic".into(),
+                base_sha: None,
                 head_sha: CommitSha::new("abc1234").unwrap(),
                 review_decision: None,
                 ci: None,
