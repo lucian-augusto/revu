@@ -568,13 +568,20 @@ their Devin account: a personal `AGENTS.md` doesn't belong in a review. What the
   its variants too, should a later `devin` take them anyway.
 - **An organization's plugins** load whatever the reviewer's settings say, by Devin's docs. One can bring what the rest
   of this section keeps out: hooks, which are commands and can approve a tool's use, and MCP servers, which are tools.
-  - As a session opens or resumes, `devin` reports each plugin and what it brings, before its reply (seen, with a plugin
-    installed by hand). revu sends a message only after that report, and only if every plugin in it brings nothing but
-    rules and skills. Otherwise it stops there and names the plugin. No report stops it too.
-  - By then the plugin's hook for the session's start has run, even if revu stops `devin` at once, and its server may
-    have started (seen). They are the organization's own, and run in all of its members' sessions. But the agent hasn't
-    been given the pull request, so nothing in it can make use of them.
-  - So a reviewer whose organization requires such a plugin can't use Devin in revu.
+  - As a session opens or resumes, `devin` reports the plugins it loaded and what each brings, before its reply. With no
+    plugin the list is empty. A required one that it still has to download holds up the reply, so it's in the list too.
+    All of this was seen, the last with a plugin that a project requires: one that an organization requires isn't
+    tested, as that takes its admin.
+  - revu sends a message only after that report, and only if every plugin in it brings nothing but rules and skills.
+    Otherwise it stops there and names the plugin. No report stops it too. A later report is checked the same way: one
+    that adds a hook or a server stops the turn, as leaving `ask` mode does.
+  - When it stops there, the plugin's hook for the session's start has already run, even if revu stops `devin` at once,
+    and its server may have started (seen). They are the organization's own, and run in all of its members' sessions.
+    But revu hasn't sent its message, so no turn begins in which a pull request could make use of them.
+  - Skills can stay because none can be used. By Devin's docs one could approve tools in advance or run as a subagent,
+    but it has to be called first. The agent's tool for that is off (`skill`), and so are subagents. The reviewer's way
+    is a message that starts with `/`, which revu never sends. Rules are only text for the agent.
+  - So a reviewer whose organization requires a plugin with hooks or servers can't use Devin in revu.
 - **Its login** is a link to the reviewer's `credentials.toml`. revu never reads or copies it, and a crash leaves only
   the link behind. Without one (and without `WINDSURF_API_KEY`) the turn says how to sign in.
   - `devin` doesn't seem to renew it by itself: on the owner's machine the file hasn't changed in two months of use. If
