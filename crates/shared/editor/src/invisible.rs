@@ -6,8 +6,9 @@
 /// characters that draw nothing (variation selectors, fillers, tags).
 ///
 /// Control characters are shown as tokens whatever the test says, except a
-/// line break or a tab. A joiner or a variation selector that is part of a
-/// well-formed emoji is drawn as part of it.
+/// line break or a tab. A variation selector that is part of a well-formed
+/// emoji is drawn as part of it, and a joiner only inside one of Unicode's
+/// recommended emoji ZWJ sequences (👨‍👩‍👧).
 pub fn is_invisible(c: char) -> bool {
     c.is_control()
         || matches!(
@@ -55,8 +56,8 @@ pub(crate) const ZWJ: char = '\u{200D}';
 pub(crate) const VS15: char = '\u{FE0E}';
 pub(crate) const VS16: char = '\u{FE0F}';
 
-/// Whether `c` is an emoji that a joiner, a skin tone or a variation
-/// selector may follow: the common blocks of Unicode's
+/// Whether `c` is an emoji that a skin tone or a variation selector may
+/// follow: the common blocks of Unicode's
 /// Extended_Pictographic property. A character missing here only means what
 /// follows it shows as a token.
 pub(crate) fn is_pictograph(c: char) -> bool {
