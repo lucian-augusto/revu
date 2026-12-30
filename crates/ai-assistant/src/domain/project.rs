@@ -297,20 +297,20 @@ pub fn plan(tree: &Tree, limits: &CopyLimits) -> CopyPlan {
 /// in any case: `CLAUDE.md`, `CLAUDE.local.md` or `.mcp.json` at any
 /// depth, or anything with a `.claude` part.
 fn is_agent_config(path: &ProjectPath) -> bool {
-    path.parts().any(|part| {
+    path.parts().map(fold).any(|part| {
         [".claude", "claude.md", "claude.local.md", ".mcp.json"]
             .iter()
-            .any(|name| part.eq_ignore_ascii_case(name))
+            .any(|name| part == *name)
     })
 }
 
-/// `text` as a disk that ignores case may see it: `ſ` is `s`, `ß` is
-/// `ss`, `K` (Kelvin) is `k`. Upper, then lower case does what full case
-/// folding does for these. Two names in two Unicode forms (`é` as one
+/// `text` as a disk that ignores case may see it: `ſ` is `s`, `ß` and `ẞ`
+/// are `ss`, `K` (Kelvin) is `k`. Lower, upper, then lower case again does
+/// what full case folding does for these (lower first, or `ẞ` stays). Two names in two Unicode forms (`é` as one
 /// character or two) aren't matched here: the disk itself refuses the
 /// second, when each file is created only if it isn't there.
 fn fold(text: &str) -> String {
-    text.to_uppercase().to_lowercase()
+    text.to_lowercase().to_uppercase().to_lowercase()
 }
 
 /// Take `path` for a file, and its parents for folders, as a disk that

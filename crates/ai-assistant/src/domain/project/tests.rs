@@ -335,13 +335,15 @@ fn files_an_agent_may_load_as_instructions_are_left_out() {
             file("docs/claude/notes.md", 1),
         ]),
         &CopyLimits::default(),
+            // As a disk that ignores case sees them: `ſ` is `s`.
+            file("a/.mcp.j\u{17f}on", 1),
     );
     assert_eq!(
         copied(&plan),
         ["claude.rs", "CLAUDE.md.bak", "docs/claude/notes.md"]
     );
     assert!(plan.left_out.iter().all(|l| l.why == Left::AgentConfig));
-    assert_eq!(plan.left_out.len(), 7);
+    assert_eq!(plan.left_out.len(), 8);
 }
 
 #[test]
@@ -358,12 +360,14 @@ fn names_a_disk_folds_together_are_copied_once() {
             file("FILE", 1),
         ]),
         &CopyLimits::default(),
+            // Capital sharp s: lower case first, or it stays one letter.
+            file("STRA\u{1e9e}E.TXT", 1),
     );
     assert_eq!(
         copied(&folded),
         ["class.rs", "stra\u{df}e.txt", "\u{212a}elvin", "\u{fb01}le"]
     );
-    assert_eq!(folded.left_out.len(), 4);
+    assert_eq!(folded.left_out.len(), 5);
     assert!(folded.left_out.iter().all(|l| l.why == Left::Clash));
 
     // One character or two for `é`: both are planned. The disk is what
