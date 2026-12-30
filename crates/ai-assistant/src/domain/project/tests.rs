@@ -389,6 +389,76 @@ fn names_a_disk_folds_together_are_copied_once() {
 }
 
 #[test]
+fn a_path_is_judged_the_same_whatever_came_before_it() {
+    // A folder's name is checked once for all that's in it. That mustn't
+    // let a path through, such as the second one in a `.claude` folder.
+    let paths: [&[u8]; 25] = [
+        b"a",
+        b"a/b",
+        b"a/b/c",
+        b"a/bc/d",
+        b"ab/c",
+        b".claude/a",
+        b".claude/b",
+        b"a/.claude/b",
+        b"a/.claude/b/c",
+        b"a/CLAUDE.md",
+        b"a/CLAUDE.md/b",
+        b"a/.git/config",
+        b"a/.git/hooks/b",
+        b"a/.gitignore",
+        b"a/../b",
+        b"a/../c",
+        b"a//b",
+        b"a//c",
+        b"a/b./c",
+        b"a/b./d",
+        b"a/\xff/b",
+        b"a/\xff/c",
+        "a/\u{e9}/b".as_bytes(),
+        "a/\u{e8}/b".as_bytes(),
+        b"",
+    ];
+    // Why the last of `entries` is left out, if it is.
+    let left = |entries: &[&[u8]]| {
+        let path = *entries.last().unwrap();
+        let entries = entries.iter().map(|p| entry(p, EntryKind::File, 1));
+        let plan = plan(&tree(entries.collect()), &CopyLimits::default());
+        let copied = copied(&plan).iter().any(|p| p.as_bytes() == path);
+        (!copied).then(|| plan.left_out.last().unwrap().why)
+    };
+    for path in paths {
+        let alone = left(&[path]);
+        for before in paths.into_iter().filter(|before| *before != path) {
+            let after = left(&[before, path]);
+            let clash = alone.is_none() && after == Some(Left::Clash);
+            assert!(
+                after == alone || clash,
+                "{:?} after {:?}: {after:?}, but alone {alone:?}",
+                String::from_utf8_lossy(path),
+                String::from_utf8_lossy(before),
+            );
+        }
+    }
+}
+
+#[test]
+fn only_whole_folders_are_shared() {
+    for (before, path, shared) in [
+        ("", "a/b", ""),
+        ("a/b/c", "a/b/d", "a/b/"),
+        ("a/b/c", "a/b", "a/"),
+        ("a/b", "a/b/c", "a/"),
+        ("a/b", "a/bc/d", "a/"),
+        ("ab/c", "a/c", ""),
+        ("\u{e9}/a", "\u{e8}/a", ""),
+    ] {
+        let bytes = shared_folders(before, path.as_bytes());
+        assert_eq!(&path[..bytes], shared, "{path} after {before}");
+    }
+}
+
+#[test]
 fn a_deep_tree_plans_quickly() {
     // 2,000 files at the bottom of 2,000 nested folders: each file's
     // folders are known after the first.

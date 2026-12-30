@@ -53,11 +53,17 @@ pub struct ProjectPath(String);
 
 impl ProjectPath {
     pub fn parse(bytes: &[u8]) -> Result<Self, PathProblem> {
+        Self::parse_after(bytes, 0)
+    }
+
+    /// As [`ProjectPath::parse`], when the first `checked` bytes are
+    /// folders that passed already.
+    fn parse_after(bytes: &[u8], checked: usize) -> Result<Self, PathProblem> {
         let path = std::str::from_utf8(bytes).map_err(|_| PathProblem::NotUtf8)?;
         if path.is_empty() {
             return Err(PathProblem::Climbs);
         }
-        for part in path.split('/') {
+        for part in path[checked..].split('/') {
             check_part(part)?;
         }
         Ok(Self(path.to_owned()))
@@ -249,19 +255,24 @@ pub fn plan(tree: &Tree, limits: &CopyLimits) -> CopyPlan {
     // Each path as a disk that ignores case sees it: a file, or a folder
     // some file is in.
     let mut taken: HashMap<String, bool> = HashMap::new();
+    // The last path whose names all passed: git lists a folder's entries
+    // together, so each folder's name is checked once, not for each file.
+    let mut passed = String::new();
     for entry in &tree.entries {
         let mut leave = |why| plan.left_out.push(LeftOut::new(&entry.path, why));
-        let path = match ProjectPath::parse(&entry.path) {
+        let checked = shared_folders(&passed, &entry.path);
+        let path = match ProjectPath::parse_after(&entry.path, checked) {
             Ok(path) => path,
             Err(problem) => {
                 leave(Left::Path(problem));
                 continue;
             }
         };
-        if is_agent_config(&path) {
+        if is_agent_config(&path.as_str()[checked..]) {
             leave(Left::AgentConfig);
             continue;
         }
+        path.as_str().clone_into(&mut passed);
         match entry.kind {
             EntryKind::Symlink => {
                 leave(Left::Link);
@@ -293,11 +304,20 @@ pub fn plan(tree: &Tree, limits: &CopyLimits) -> CopyPlan {
     plan
 }
 
+/// How many bytes of `path` are folders that `before` is in too.
+fn shared_folders(before: &str, path: &[u8]) -> usize {
+    let same = before.bytes().zip(path).take_while(|(a, b)| a == *b);
+    path[..same.count()]
+        .iter()
+        .rposition(|b| *b == b'/')
+        .map_or(0, |slash| slash + 1)
+}
+
 /// Whether `path` is one an agent may load as instructions or settings,
 /// in any case: `CLAUDE.md`, `CLAUDE.local.md` or `.mcp.json` at any
 /// depth, or anything with a `.claude` part.
-fn is_agent_config(path: &ProjectPath) -> bool {
-    path.parts().map(fold).any(|part| {
+fn is_agent_config(path: &str) -> bool {
+    path.split('/').map(fold).any(|part| {
         [".claude", "claude.md", "claude.local.md", ".mcp.json"]
             .iter()
             .any(|name| part == *name)
