@@ -145,9 +145,19 @@ fn copy_then_run(
                 return;
             }
         };
-        while let Some(event) = events.recv().await {
-            if tx.send(event).await.is_err() {
-                return;
+        // The reviewer may leave while the agent is quiet (a long think):
+        // dropping the agent's receiver then stops it, not its next event.
+        loop {
+            tokio::select! {
+                () = tx.closed() => return,
+                event = events.recv() => match event {
+                    Some(event) => {
+                        if tx.send(event).await.is_err() {
+                            return;
+                        }
+                    }
+                    None => return,
+                },
             }
         }
     });
@@ -537,6 +547,51 @@ mod tests {
         assert_eq!(turns.len(), 2);
         assert!(turns.iter().all(|turn| turn.project.is_none()));
         assert!(!turns[0].prompt.user.contains("project/"));
+    }
+
+    /// An agent that starts and then says nothing, as in a long think.
+    #[derive(Default)]
+    struct QuietAgent {
+        sender: Mutex<Option<mpsc::Sender<AgentEvent>>>,
+    }
+
+    impl ReviewAgent for QuietAgent {
+        fn run(&self, _: AgentTurn) -> Result<mpsc::Receiver<AgentEvent>, AssistError> {
+            let (tx, rx) = mpsc::channel(4);
+            *self.sender.lock().unwrap() = Some(tx);
+            Ok(rx)
+        }
+
+        fn close(&self, _: &SessionId) {}
+    }
+
+    #[tokio::test]
+    async fn a_reviewer_who_leaves_a_quiet_agent_stops_it() {
+        let agent = Arc::new(QuietAgent::default());
+        let assistant = AssistantService::new(agent.clone())
+            .with_nonces(|| Nonce::parse(CODE).unwrap())
+            .with_checkouts(
+                Arc::new(Clones(Arc::new(OneFile { missing: false }))),
+                CopyLimits::default(),
+            );
+        let events = assistant.ask(&context(), &Ask::FullReview, None).unwrap();
+        let started = async {
+            loop {
+                if let Some(sender) = agent.sender.lock().unwrap().clone() {
+                    return sender;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        let sender = tokio::time::timeout(std::time::Duration::from_secs(10), started)
+            .await
+            .expect("the agent started");
+        assert!(!sender.is_closed());
+        drop(events);
+        // The agent's events are no longer read: what stops it.
+        tokio::time::timeout(std::time::Duration::from_secs(10), sender.closed())
+            .await
+            .expect("the agent's receiver is dropped");
     }
 
     #[tokio::test]
