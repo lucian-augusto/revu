@@ -8,7 +8,7 @@ use revu_kernel::{CommitSha, DiffSide, LineAnchor, PullRequestRef, WebUrl};
 use revu_pull_requests::domain::{
     Association, ChangedFile, CiStatus, Comment, FileDiff, FileStatus, InboxFilter, InboxPage,
     Incomplete, PatchBudget, PullRequest, PullRequestDetails, PullRequestState, PullRequestSummary,
-    Review, ReviewComment, ReviewDecision, ReviewState, ReviewThread,
+    Resolution, Review, ReviewComment, ReviewDecision, ReviewState, ReviewThread,
 };
 
 use super::app::{App, Screen};
@@ -204,6 +204,11 @@ pub fn with_comments(number: u64) -> PullRequest {
         ),
         inline(4, None, "cy", "Stale remark", path, None),
     ]);
+    // As GitHub answers: open, and outdated when not on a line.
+    for thread in &mut pr.threads {
+        thread.resolution = Resolution::Open;
+        thread.outdated = Some(thread.anchor.is_none());
+    }
     pr
 }
 

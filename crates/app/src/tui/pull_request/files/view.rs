@@ -13,7 +13,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 use revu_pull_requests::domain::{
     ChangedFile, DiffLine, FileDiff, FileStatus, Gap, Hunk, LineKind, MAX_PULL_REQUEST_PATCH_BYTES,
-    MAX_PULL_REQUEST_PATCH_LINES, Patch, PullRequest, ReviewThread,
+    MAX_PULL_REQUEST_PATCH_LINES, Patch, PullRequest, Resolution, ReviewThread,
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -504,13 +504,17 @@ impl DiffLayout {
         for thread in threads {
             for (i, comment) in thread.comments.iter().enumerate() {
                 let reply = if i == 0 { "" } else { "↳ " };
-                self.rows.push(DiffRow::Text(Line::from(vec![
+                let mut header = vec![
                     Span::raw(format!("{indent}{reply}")).dark_gray(),
                     Span::raw(plain(&comment.author)).bold(),
                     Span::raw(format!(" ({})", association(comment.association))).dark_gray(),
                     Span::raw(format!(" · {} ago", format::age(comment.created_at, now)))
                         .dark_gray(),
-                ])));
+                ];
+                if i == 0 {
+                    header.extend(thread_marks(thread));
+                }
+                self.rows.push(DiffRow::Text(Line::from(header)));
                 for block in markdown::blocks(&comment.body, self.key.3) {
                     self.rows.extend(
                         markdown::rows(indent, &block, width)
@@ -674,6 +678,29 @@ fn orphan_rows(drafts: &[&DraftComment], commit: &CommitSha, width: usize) -> Ve
 }
 
 /// "line 12", or "old line 12" for a removed line.
+/// What the host says about a thread, after its first comment's header:
+/// who resolved it (anyone who can push, the pull request's author too, so
+/// it's shown, never hidden), or that it couldn't say; and, off the diff's
+/// lines, whether it's outdated or on the whole file.
+fn thread_marks(thread: &ReviewThread) -> Vec<Span<'static>> {
+    let mut marks = match &thread.resolution {
+        Resolution::Resolved { by } => vec![
+            Span::raw(" · ").dark_gray(),
+            Span::raw(format!("✓ resolved by {}", plain(by))).green(),
+        ],
+        Resolution::Unknown => vec![Span::raw(" · resolution unknown").dark_gray()],
+        Resolution::Open => Vec::new(),
+    };
+    if thread.anchor.is_none() {
+        match thread.outdated {
+            Some(true) => marks.push(Span::raw(" · outdated").dark_gray()),
+            Some(false) => marks.push(Span::raw(" · on the whole file").dark_gray()),
+            None => {}
+        }
+    }
+    marks
+}
+
 fn line_label(anchor: &LineAnchor) -> String {
     match anchor.side {
         DiffSide::Right => format!("line {}", anchor.line),
@@ -1027,6 +1054,56 @@ mod tests {
         assert!(row_after(&rows, "cy (member)").contains("│ Stale remark"));
     }
 
+    /// bo's thread is first (the removed line), then mona's, then cy's.
+    #[test]
+    fn threads_say_whether_they_are_resolved() {
+        use revu_pull_requests::domain::Resolution;
+
+        let mut pr = fixtures::with_comments(42);
+        pr.threads[0].resolution = Resolution::Unknown;
+        pr.threads[1].resolution = Resolution::Resolved { by: "hubot".into() };
+        let rows = rows(&app_with(pr));
+        let row = |who: &str| {
+            rows.iter()
+                .find(|r| r.contains(who))
+                .unwrap_or_else(|| panic!("no {who}:\n{}", rows.join("\n")))
+                .clone()
+        };
+        assert!(
+            row("mona (member)").contains("· ✓ resolved by hubot"),
+            "{rows:#?}"
+        );
+        assert!(
+            !row("↳ octocat").contains("resolved"),
+            "only on the first: {rows:#?}"
+        );
+        assert!(
+            row("bo (member)").contains("· resolution unknown"),
+            "{rows:#?}"
+        );
+        assert!(!row("cy (member)").contains("resolved"), "open: {rows:#?}");
+    }
+
+    #[test]
+    fn threads_not_on_a_line_say_why() {
+        let mut pr = fixtures::with_comments(42);
+        assert!(row_after(&rows(&app_with(pr.clone())), "not on a line").contains("· outdated"));
+        pr.threads[2].outdated = Some(false);
+        let rows = rows(&app_with(pr.clone()));
+        assert!(
+            row_after(&rows, "not on a line").contains("· on the whole file"),
+            "{rows:#?}"
+        );
+        // GitHub didn't say: neither.
+        pr.threads[2].outdated = None;
+        let shown = rows_of(&app_with(pr));
+        assert!(!shown.contains("outdated ·") && !shown.contains("whole file ·"));
+    }
+
+    fn rows_of(app: &App) -> String {
+        rows(app).join("\n")
+    }
+
     #[test]
     fn c_hides_comments_and_says_how_many() {
         let mut app = app_with(fixtures::with_comments(42));
@@ -1223,8 +1300,14 @@ mod tests {
                 None,
             ),
         ]);
+        pr.threads[0].resolution = revu_pull_requests::domain::Resolution::Resolved {
+            by: hostile::text("«rb»"),
+        };
         let app = app_with(pr);
-        hostile::assert_safe(&buffer(&app, 160, 30), &["«ia»", "«ib»", "«oa»", "«ob»"]);
+        hostile::assert_safe(
+            &buffer(&app, 160, 30),
+            &["«ia»", "«ib»", "«oa»", "«ob»", "«rb»"],
+        );
     }
 
     fn key(app: &mut App, code: crossterm::event::KeyCode, control: bool) {

@@ -9,10 +9,11 @@ use revu_kernel::PullRequestRef;
 use revu_pull_requests::adapter::GithubPullRequests;
 use revu_pull_requests::application::{PullRequestInspector, PullRequestService};
 use revu_pull_requests::domain::{
-    CiStatus, Favourites, FileDiff, FileStatus, InboxFilter, PullRequestError, PullRequestState,
-    RequiredCi,
+    CiStatus, Favourites, FileDiff, FileStatus, Gap, InboxFilter, PullRequestError,
+    PullRequestState, RequiredCi, Resolution,
 };
 use revu_pull_requests::port::inbound::{BrowsePullRequests, InspectPullRequest};
+use revu_pull_requests::port::outbound::PullRequestReader;
 use serde_json::{Value, json};
 use wiremock::matchers::{body_partial_json, body_string_contains, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -425,9 +426,36 @@ fn file(name: &str) -> Value {
     })
 }
 
-/// Mount the pull request's five reads; `files` answers the first page of
-/// its files.
+/// A page of thread statuses: `(first comment, resolved by, outdated)`,
+/// then the cursor of the next page, if any.
+fn threads(nodes: &[(Option<u64>, Option<&str>, bool)], next: Option<&str>) -> Value {
+    let nodes: Vec<Value> = nodes
+        .iter()
+        .map(|&(first, by, outdated)| {
+            json!({
+                "isResolved": by.is_some(),
+                "isOutdated": outdated,
+                "resolvedBy": by.map(|login| json!({ "login": login })),
+                "comments": { "nodes": [{ "databaseId": first }] },
+            })
+        })
+        .collect();
+    json!({ "data": { "repository": { "pullRequest": { "reviewThreads": {
+        "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next },
+        "nodes": nodes,
+    }}}}})
+}
+
+/// Mount the pull request's reads; `files` answers the first page of its
+/// files.
 async fn mount_pull_request(server: &MockServer, files: ResponseTemplate) {
+    // Before the details: the same variables would match them.
+    Mock::given(path("/graphql"))
+        .and(body_string_contains("reviewThreads"))
+        .respond_with(ok(threads(&[(Some(1), Some("mona"), false)], None)))
+        .with_priority(1)
+        .mount(server)
+        .await;
     Mock::given(path("/graphql"))
         .and(body_partial_json(json!({ "variables": {
             "owner": "acme", "name": "api", "number": 42,
@@ -479,6 +507,48 @@ async fn mount_pull_request(server: &MockServer, files: ResponseTemplate) {
 }
 
 #[tokio::test]
+async fn thread_statuses_follow_the_cursor_and_skip_what_they_cant_place() {
+    let (server, adapter) = github().await;
+    Mock::given(path("/graphql"))
+        .and(body_string_contains("reviewThreads"))
+        .and(body_partial_json(json!({ "variables": { "after": null } })))
+        .respond_with(ok(threads(
+            &[(Some(1), Some("mona"), false), (None, None, true)],
+            Some("c1"),
+        )))
+        .mount(&server)
+        .await;
+    Mock::given(path("/graphql"))
+        .and(body_string_contains("reviewThreads"))
+        .and(body_partial_json(json!({ "variables": { "after": "c1" } })))
+        .respond_with(ok(threads(&[(Some(7), None, true)], None)))
+        .mount(&server)
+        .await;
+
+    let loaded = adapter.thread_statuses(&acme(42)).await.unwrap();
+    let statuses: Vec<(u64, Resolution, bool)> = loaded
+        .items
+        .iter()
+        .map(|s| (s.first_comment, s.resolution.clone(), s.outdated))
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            (1, Resolution::Resolved { by: "mona".into() }, false),
+            (7, Resolution::Open, true),
+        ]
+    );
+    assert_eq!(
+        loaded.gap,
+        Gap {
+            cut: false,
+            skipped: 1
+        },
+        "the thread without its first comment"
+    );
+}
+
+#[tokio::test]
 async fn a_pull_request_loads_whole_from_its_five_reads() {
     let (server, adapter) = github().await;
     mount_pull_request(&server, ok(json!([file("src/limits.rs")]))).await;
@@ -494,6 +564,11 @@ async fn a_pull_request_loads_whole_from_its_five_reads() {
     assert_eq!(pr.reviews.len(), 1);
     assert_eq!(pr.conversation.len(), 1);
     assert_eq!(pr.threads.len(), 1, "a reply joins its thread");
+    assert_eq!(
+        pr.threads[0].resolution,
+        Resolution::Resolved { by: "mona".into() }
+    );
+    assert_eq!(pr.threads[0].outdated, Some(false));
     assert!(!pr.incomplete.any());
 
     // Every read asked for 100 a page.

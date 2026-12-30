@@ -153,6 +153,36 @@ pub struct ReviewComment {
     pub anchor: Option<LineAnchor>,
 }
 
+/// Whether a thread was resolved, as the host says. Anyone who can push
+/// to the pull request, its author included, can resolve a thread, so a
+/// resolved thread is no verdict: it's shown with who resolved it, never
+/// hidden.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Resolution {
+    /// The host didn't say: its list of threads couldn't be read, was cut
+    /// short, or doesn't have this one.
+    #[default]
+    Unknown,
+    Open,
+    /// Resolved by this login ([`DELETED_ACCOUNT`] for a deleted account).
+    /// Named by the host, written by its owner.
+    Resolved {
+        by: String,
+    },
+}
+
+/// What the host says about one inline thread, beyond its comments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadStatus {
+    /// The id of the thread's first comment, as the inline comments carry
+    /// it: how a status finds its thread.
+    pub first_comment: u64,
+    /// [`Resolution::Open`] or [`Resolution::Resolved`].
+    pub resolution: Resolution,
+    /// The thread's line no longer exists in the latest diff.
+    pub outdated: bool,
+}
+
 /// A first inline comment and its replies, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewThread {
@@ -161,6 +191,13 @@ pub struct ReviewThread {
     /// Where the thread's first comment sits; `None` if not on a line.
     pub anchor: Option<LineAnchor>,
     pub comments: Vec<ReviewComment>,
+    /// Resolved or not; [`Resolution::Unknown`] until [`ReviewThread::mark`]
+    /// finds the host's word on it.
+    pub resolution: Resolution,
+    /// Its line no longer exists in the latest diff; `None` when the host
+    /// didn't say. Tells an outdated thread from one on a whole file, which
+    /// are both not on a line.
+    pub outdated: Option<bool>,
 }
 
 impl ReviewThread {
@@ -193,6 +230,8 @@ impl ReviewThread {
                 path: comment.path.clone(),
                 anchor: comment.anchor.clone(),
                 comments: vec![comment],
+                resolution: Resolution::Unknown,
+                outdated: None,
             });
         }
         for reply in replies {
@@ -203,6 +242,8 @@ impl ReviewThread {
                     path: reply.path.clone(),
                     anchor: reply.anchor.clone(),
                     comments: vec![reply],
+                    resolution: Resolution::Unknown,
+                    outdated: None,
                 }),
             }
         }
@@ -225,6 +266,24 @@ impl ReviewThread {
             key(a).cmp(&key(b))
         });
         threads
+    }
+
+    /// Each thread with what `statuses` say about it, found by its first
+    /// comment's id. A thread whose first comment the host lists is missing
+    /// here (deleted, or past the last page) starts at a reply instead, so
+    /// no status finds it and it stays [`Resolution::Unknown`].
+    pub fn mark(threads: &mut [ReviewThread], statuses: &[ThreadStatus]) {
+        let by_first: HashMap<u64, &ThreadStatus> = statuses
+            .iter()
+            .map(|status| (status.first_comment, status))
+            .collect();
+        for thread in threads {
+            let found = thread.comments.first().and_then(|c| by_first.get(&c.id));
+            if let Some(status) = found {
+                thread.resolution = status.resolution.clone();
+                thread.outdated = Some(status.outdated);
+            }
+        }
     }
 }
 
@@ -439,6 +498,52 @@ mod tests {
         assert_eq!(
             ids(&ReviewThread::group(comments)),
             [vec![5], vec![6], vec![7]]
+        );
+    }
+
+    fn status(first_comment: u64, resolution: Resolution, outdated: bool) -> ThreadStatus {
+        ThreadStatus {
+            first_comment,
+            resolution,
+            outdated,
+        }
+    }
+
+    #[test]
+    fn threads_get_the_hosts_word_on_them() {
+        let mut threads = ReviewThread::group(vec![
+            comment(1, None, Some(1), 1),
+            comment(2, Some(1), Some(1), 2),
+            comment(3, None, None, 3),
+            comment(4, None, Some(9), 4),
+            // 6 answers a missing comment: a thread of its own.
+            comment(6, Some(5), Some(2), 5),
+        ]);
+        let resolved = Resolution::Resolved { by: "mona".into() };
+        ReviewThread::mark(
+            &mut threads,
+            &[
+                status(1, resolved.clone(), false),
+                status(3, Resolution::Open, true),
+                status(5, Resolution::Open, false),
+                status(99, Resolution::Open, false),
+            ],
+        );
+        let marks: Vec<(Vec<u64>, Resolution, Option<bool>)> = threads
+            .iter()
+            .map(|t| {
+                let ids = t.comments.iter().map(|c| c.id).collect();
+                (ids, t.resolution.clone(), t.outdated)
+            })
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                (vec![1, 2], resolved, Some(false)),
+                (vec![6], Resolution::Unknown, None),
+                (vec![4], Resolution::Unknown, None),
+                (vec![3], Resolution::Open, Some(true)),
+            ]
         );
     }
 

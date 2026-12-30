@@ -28,17 +28,29 @@ impl fmt::Debug for PullRequestInspector {
 
 #[async_trait]
 impl InspectPullRequest for PullRequestInspector {
-    /// The five reads are independent, so they run at the same time; the
-    /// first error ends the load.
+    /// The reads are independent, so they run at the same time; the first
+    /// error of the five main ones ends the load. The threads' statuses
+    /// only add to them: without them, the threads say they don't know.
     async fn open(&self, id: &PullRequestRef) -> Result<PullRequest, PullRequestError> {
         let reader = &self.reader;
-        let (details, files, reviews, conversation, comments) = futures::try_join!(
-            reader.details(id),
-            reader.files(id),
-            reader.reviews(id),
-            reader.conversation(id),
-            reader.review_comments(id),
-        )?;
+        let (main, statuses) = futures::join!(
+            async {
+                futures::try_join!(
+                    reader.details(id),
+                    reader.files(id),
+                    reader.reviews(id),
+                    reader.conversation(id),
+                    reader.review_comments(id),
+                )
+            },
+            reader.thread_statuses(id),
+        );
+        let (details, files, reviews, conversation, comments) = main?;
+        let mut threads = ReviewThread::group(comments.items);
+        match statuses {
+            Ok(statuses) => ReviewThread::mark(&mut threads, &statuses.items),
+            Err(error) => tracing::warn!(%id, %error, "threads open without their statuses"),
+        }
         Ok(PullRequest {
             details,
             incomplete: Incomplete {
@@ -50,7 +62,7 @@ impl InspectPullRequest for PullRequestInspector {
             files: files.items,
             reviews: reviews.items,
             conversation: conversation.items,
-            threads: ReviewThread::group(comments.items),
+            threads,
         })
     }
 }
@@ -65,7 +77,7 @@ mod tests {
     use super::*;
     use crate::domain::{
         Association, ChangedFile, Comment, FileDiff, FileStatus, Gap, PullRequestDetails,
-        PullRequestState, Review, ReviewComment,
+        PullRequestState, Resolution, Review, ReviewComment, ThreadStatus,
     };
     use crate::port::outbound::Loaded;
 
@@ -90,6 +102,7 @@ mod tests {
         asked: Mutex<Vec<&'static str>>,
         fail_reviews: bool,
         cut_comments: bool,
+        fail_statuses: bool,
     }
 
     impl FakeReader {
@@ -180,6 +193,36 @@ mod tests {
                 },
             })
         }
+
+        async fn thread_statuses(
+            &self,
+            _: &PullRequestRef,
+        ) -> Result<Loaded<ThreadStatus>, PullRequestError> {
+            self.ask("thread_statuses");
+            if self.fail_statuses {
+                return Err(PullRequestError::RateLimited);
+            }
+            Ok(all(vec![ThreadStatus {
+                first_comment: 1,
+                resolution: Resolution::Resolved { by: "mona".into() },
+                outdated: false,
+            }]))
+        }
+    }
+
+    #[tokio::test]
+    async fn opens_without_the_thread_statuses() {
+        let reader = Arc::new(FakeReader {
+            fail_statuses: true,
+            ..Default::default()
+        });
+        let pr = PullRequestInspector::new(reader)
+            .open(&id())
+            .await
+            .expect("opens all the same");
+        assert_eq!(pr.threads.len(), 1);
+        assert_eq!(pr.threads[0].resolution, Resolution::Unknown);
+        assert_eq!(pr.threads[0].outdated, None);
     }
 
     #[tokio::test]
@@ -202,13 +245,19 @@ mod tests {
                 "details",
                 "files",
                 "review_comments",
-                "reviews"
+                "reviews",
+                "thread_statuses"
             ]
         );
         assert_eq!(pr.details.id, id());
         assert_eq!(pr.files.len(), 1);
         assert_eq!(pr.threads.len(), 1, "the reply joins its thread");
         assert_eq!(pr.threads[0].comments.len(), 2);
+        assert_eq!(
+            pr.threads[0].resolution,
+            Resolution::Resolved { by: "mona".into() }
+        );
+        assert_eq!(pr.threads[0].outdated, Some(false));
         assert_eq!(
             pr.incomplete,
             Incomplete {

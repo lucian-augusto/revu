@@ -78,6 +78,15 @@ fn graphql(request: &Request) -> ResponseTemplate {
             .collect();
         return ok(json!({ "data": data }));
     }
+    if query.contains("reviewThreads") {
+        // #42 has no inline comments, so no threads.
+        return ok(
+            json!({ "data": { "repository": { "pullRequest": { "reviewThreads": {
+                "pageInfo": { "hasNextPage": false, "endCursor": null },
+                "nodes": [],
+            }}}}}),
+        );
+    }
     if variables["number"] == 42 {
         return ok(details());
     }
