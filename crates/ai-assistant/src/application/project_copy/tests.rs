@@ -110,7 +110,7 @@ fn the_copy_holds_what_fits_and_lists_the_rest() {
         file_bytes: 1000,
         ..CopyLimits::default()
     };
-    let copy = copy_project(&clone, &sha(BASE), &sha(HEAD), &limits).unwrap();
+    let copy = copy_project(&clone, Some(&sha(BASE)), &sha(HEAD), &limits).unwrap();
     assert_eq!(copy.head, sha(HEAD));
     let files: Vec<(&str, &[u8], bool)> = copy
         .files
@@ -150,7 +150,7 @@ fn a_head_that_cant_be_read_is_no_copy() {
     let mut clone = fake(Vec::new(), Ok(one_commit()));
     clone.tree = Err(CheckoutError::MissingCommit(sha(HEAD)));
     assert_eq!(
-        copy_project(&clone, &sha(BASE), &sha(HEAD), &CopyLimits::default()),
+        copy_project(&clone, Some(&sha(BASE)), &sha(HEAD), &CopyLimits::default()),
         Err(CheckoutError::MissingCommit(sha(HEAD)))
     );
 }
@@ -162,7 +162,7 @@ fn a_log_that_cant_be_listed_still_leaves_the_copy() {
         vec![entry(1, "a.rs", EntryKind::File, b"a\n")],
         Err(CheckoutError::MissingCommit(sha(BASE))),
     );
-    let copy = copy_project(&clone, &sha(BASE), &sha(HEAD), &CopyLimits::default()).unwrap();
+    let copy = copy_project(&clone, Some(&sha(BASE)), &sha(HEAD), &CopyLimits::default()).unwrap();
     assert_eq!(copy.files.len(), 1);
     assert!(
         copy.commits.starts_with(
@@ -199,7 +199,7 @@ fn binaries_dont_count_against_the_total() {
     };
     let copy = copy_project(
         &fake(entries, Ok(one_commit())),
-        &sha(BASE),
+        Some(&sha(BASE)),
         &sha(HEAD),
         &limits,
     )

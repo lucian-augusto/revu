@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
 
 use super::*;
-use crate::domain::{Prompt, PromptPolicy, ScratchFile};
+use crate::domain::{ProjectFile, ProjectPath, Prompt, PromptPolicy, ScratchFile};
 
 struct Fake {
     dir: TempDir,
@@ -130,6 +130,7 @@ fn turn(resume: Option<&str>) -> AgentTurn {
             },
         },
         resume: resume.map(|id| SessionId::parse(id).unwrap()),
+        project: None,
     }
 }
 
@@ -497,6 +498,28 @@ async fn a_new_look_at_the_pull_request_replaces_the_diffs() {
     let mut small = turn(Some("s-1"));
     small.prompt.files = Some(vec![]);
     collect(agent.run(small).unwrap()).await;
+    assert_eq!(fake.log("files"), "");
+}
+
+#[tokio::test]
+async fn the_projects_copy_is_written_beside_the_diffs_and_replaced_with_them() {
+    let fake = Fake::new(&prints(&[INIT, DONE]));
+    let agent = fake.agent(Limits::default());
+    let mut first = turn(None);
+    first.project = Some(vec![ProjectFile {
+        path: ProjectPath::parse(b"src/main.rs").unwrap(),
+        contents: b"fn main() {}\n".to_vec(),
+        executable: false,
+    }]);
+    collect(agent.run(first).unwrap()).await;
+    assert_eq!(
+        fake.log("files"),
+        "./diff/0001.diff\n./project/src/main.rs\n"
+    );
+    // A new look without a copy leaves none behind.
+    let mut again = turn(Some("s-1"));
+    again.prompt.files = Some(vec![]);
+    collect(agent.run(again).unwrap()).await;
     assert_eq!(fake.log("files"), "");
 }
 

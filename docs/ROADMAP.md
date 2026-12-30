@@ -116,7 +116,8 @@ Claude asks the owner first.
 - [ ] 4e local checkouts in config (a section of its own, `config/checkouts.rs`); revu runs git itself,
       offline (#19), and copies the project as of the PR's head commit into the agent's folder. Done: the
       `Checkout` port and its git adapter, offline; what the copy holds (path checks, limits, the manifest
-      and the commits). Left: writing the copy into the agent's folder, the config section, a live check
+      and the commits); writing it into the agent's folder on each turn that brings the pull request, with
+      revu's note when it can't. Left: the config section, a live check
 - [x] review guide: how the agent reviews (a checklist by what the diff touches, a threat model, severities,
       the full review's format and verdicts), compiled into the system prompt on every turn; it names no
       agent, so it serves any adapter

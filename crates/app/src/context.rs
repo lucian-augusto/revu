@@ -36,6 +36,7 @@ pub fn review_context(pull_request: &PullRequest) -> ReviewContext {
         base_branch: details.base_branch.clone(),
         head_branch: details.head_branch.clone(),
         head: details.head_sha.clone(),
+        base: details.base_sha.clone(),
         description: details.body.clone(),
         files: pull_request.files.iter().map(file).collect(),
         discussion: Discussion {

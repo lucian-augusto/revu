@@ -7,7 +7,7 @@ use std::ops::ControlFlow;
 use revu_kernel::CommitSha;
 
 use crate::domain::{
-    CheckoutError, CopyLimits, EntryKind, Left, LeftOut, ProjectCopy, ProjectFile, TreeEntry,
+    CheckoutError, CopyLimits, EntryKind, Left, LeftOut, Log, ProjectCopy, ProjectFile, TreeEntry,
     commits, is_binary, manifest, plan,
 };
 use crate::port::outbound::Checkout;
@@ -18,7 +18,7 @@ use crate::port::outbound::Checkout;
 /// out and listed, and a log that can't be listed says why in its place.
 pub fn copy_project(
     checkout: &dyn Checkout,
-    base: &CommitSha,
+    base: Option<&CommitSha>,
     head: &CommitSha,
     limits: &CopyLimits,
 ) -> Result<ProjectCopy, CheckoutError> {
@@ -46,7 +46,11 @@ pub fn copy_project(
         }
         ControlFlow::Continue(())
     })?;
-    let log = checkout.log(base, head, limits.commits);
+    // Without a base there is no range: `commits` says so.
+    let log = match base {
+        Some(base) => checkout.log(base, head, limits.commits),
+        None => Ok(Log::default()),
+    };
     Ok(ProjectCopy {
         head: head.clone(),
         manifest: manifest(head, files.len(), bytes, plan.more, &left_out),

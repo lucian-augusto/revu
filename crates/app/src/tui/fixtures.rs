@@ -67,6 +67,7 @@ pub fn pull_request(number: u64) -> PullRequest {
             is_draft: false,
             base_branch: "main".into(),
             head_branch: "rate-limit".into(),
+            base_sha: Some(CommitSha::new("89abcdef0123456789abcdef0123456789abcdef").unwrap()),
             head_sha: CommitSha::new("0123456789abcdef0123456789abcdef01234567").unwrap(),
             review_decision: Some(ReviewDecision::ReviewRequired),
             ci: Some(CiStatus::Passed),
