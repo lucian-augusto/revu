@@ -98,7 +98,7 @@ crate of its own:
 - **One file per section.** `config/mod.rs` has the path, loading, size limit and error wording; each
   section's file parses its part and maps it to its feature's type: `favourites.rs`, `pr_list.rs` (which
   also saves the sort) and `assistant.rs` (the spending cap per turn: $1.00 unless set, from $0.01 to $20,
-  and never off). Local checkouts (4e) add `checkouts.rs`.
+  and never off). Local checkouts (4e) add `checkouts.rs`, which gives the assistant's `Checkouts` port.
 
 ## 3. Inside a feature module (hexagonal)
 
@@ -372,19 +372,31 @@ no second, weaker setup.
     Windows forbids (`\ : * ? " < > |`, which also rules out `C:` and NTFS streams);
   - parts ending with a dot or a space, device names Windows reserves (`CON`, `nul.txt`, `COM1`, `LPT¹`), parts
     over 255 bytes;
-  - two paths that are one where case is ignored (folded fully: `ſ` is `s`, `ß` is `ss`), or a file where another
-    path needs a folder: the first wins. Two Unicode forms of one name (`é` as one character or two) are left to
-    the disk, which alone knows its rules: each file is created only if it isn't there.
+  - two paths that are one where case is ignored (folded fully: `ſ` is `s`, `ß` and `ẞ` are `ss`), or a file
+    where another path needs a folder: the first wins. Two Unicode forms of one name (`é` as one character or
+    two) are left to the disk, which alone knows its rules: each file is created only if it isn't there.
   - instructions or settings an agent may load from the folders it reads: `CLAUDE.md`, `CLAUDE.local.md` and
-    `.mcp.json` at any depth and in any case, and anything in a `.claude` folder. In the copy they'd be the PR
-    author's instructions to the agent; the diff still shows any change to them.
+    `.mcp.json` at any depth and in any case (folded too: `.mcp.jſon`), and anything in a `.claude` folder. In
+    the copy they'd be the PR author's instructions to the agent; the diff still shows any change to them.
   Links and submodules are listed, never copied. A file over the limit for one file (1 MiB by default), past the
   limit for all (50 MB), or binary (a NUL in its first 8,000 bytes) is left out and listed; the copy goes on.
   Binaries are found only once read and don't count against the total: up to twice the total is read, and the
   total is kept to as files are. Only
   the files the plan keeps are read, at the size the tree gave: git answering with another size is an error.
   The manifest and the pull request's commits are written for the agent beside the files; a log that can't be
-  listed (a shallow clone without the base) says why in its place, and the files are still copied.
+  listed (a shallow clone without the base, or a base GitHub didn't give) says why in its place, and the files
+  are still copied.
+- **Where it goes** (`adapter/project_files.rs`). On a turn that brings the pull request (a first turn, or a full
+  review again), the service finds the repository's clone through the `Checkouts` port and copies off the async
+  threads, before the agent starts. The agent's folder is emptied as always, then holds `diff/` (what didn't fit
+  in the message), `revu/manifest.txt` and `revu/commits.txt` (framed with the turn's tags, like the diffs), and
+  `project/`, the copy. The copy sits in a folder of its own, so no path of the author's can stand in for one of
+  revu's files. Nothing there is overwritten or followed: each folder is made by revu (one already there is used
+  only if it is a folder, never a link) and each file is created only if no entry has its name. A file the disk
+  refuses that way (two Unicode forms of a name on APFS, two cases on a disk that ignores case) is listed in
+  `revu/not-written.txt`, unframed like the copy, and the prompt says both are the author's. A copy that fails
+  (no such commit in the clone, a corrupt object) shows as revu's note in the transcript, with the `git fetch`
+  that would help, and the review goes on from the diff. A follow-up keeps the folder as it is.
 - So nothing that builds or runs project code (`cargo`, `npm`, `make`, test runners, build scripts) can run either.
 - **`gh` is not available to the agent.** It would give it the user's GitHub identity and a way to post.
   revu fetches PR data itself and passes it in the prompt, or writes it to the scratch dir.
