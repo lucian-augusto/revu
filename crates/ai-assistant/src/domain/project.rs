@@ -294,7 +294,7 @@ pub fn plan(tree: &Tree, limits: &CopyLimits) -> CopyPlan {
             leave(Left::Total);
             continue;
         }
-        if !claim(&mut taken, &path) {
+        if claim(&mut taken, &path).is_none() {
             leave(Left::Clash);
             continue;
         }
@@ -334,20 +334,23 @@ fn fold(text: &str) -> String {
 }
 
 /// Take `path` for a file, and its parents for folders, as a disk that
-/// ignores case sees them. `false`, taking nothing, if one is taken the
-/// other way, or the file's path is taken at all.
-fn claim(taken: &mut HashMap<String, bool>, path: &ProjectPath) -> bool {
+/// ignores case sees them, and say how many of its folders it looked up.
+/// `None`, taking nothing, if one is taken the other way, or the file's
+/// path is taken at all.
+fn claim(taken: &mut HashMap<String, bool>, path: &ProjectPath) -> Option<usize> {
     let folded = fold(path.as_str());
     if taken.contains_key(&folded) {
-        return false;
+        return None;
     }
     // Its folders, nearest first, up to the first one already taken as a
     // folder: those above that one were checked when it was taken.
     let mut new = Vec::new();
+    let mut looked_up = 0;
     let mut end = folded.len();
     while let Some(slash) = folded[..end].rfind('/') {
+        looked_up += 1;
         match taken.get(&folded[..slash]) {
-            Some(true) => return false,
+            Some(true) => return None,
             Some(false) => break,
             None => new.push(slash),
         }
@@ -357,7 +360,7 @@ fn claim(taken: &mut HashMap<String, bool>, path: &ProjectPath) -> bool {
         taken.insert(folded[..slash].to_owned(), false);
     }
     taken.insert(folded, true);
-    true
+    Some(looked_up)
 }
 
 /// A file of the copy.

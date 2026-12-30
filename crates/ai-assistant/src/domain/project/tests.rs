@@ -459,19 +459,15 @@ fn only_whole_folders_are_shared() {
 }
 
 #[test]
-fn a_deep_tree_plans_quickly() {
-    // 2,000 files at the bottom of 2,000 nested folders: each file's
-    // folders are known after the first.
+fn a_deep_folder_is_looked_up_once() {
+    // Counted, not timed, so a slow machine can't fail it.
     let folders = "d/".repeat(2000);
-    let entries = (0..2000)
-        .map(|n| file(&format!("{folders}f{n}"), 1))
-        .collect();
-    let started = std::time::Instant::now();
-    let plan = plan(&tree(entries), &CopyLimits::default());
-    assert_eq!(plan.files.len(), 2000);
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
-    );
+    let mut taken = HashMap::new();
+    let mut looked_up = |name: &str| {
+        let path = ProjectPath::parse(format!("{folders}{name}").as_bytes()).unwrap();
+        claim(&mut taken, &path)
+    };
+    assert_eq!(looked_up("a"), Some(2000), "all new");
+    assert_eq!(looked_up("b"), Some(1), "known since the first");
+    assert_eq!(looked_up("c/a"), Some(2), "a new one in a known one");
 }
