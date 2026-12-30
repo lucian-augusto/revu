@@ -189,6 +189,9 @@ fn paths_that_are_one_where_case_is_ignored_are_copied_once() {
             file("makefile", 1),
             // A file where a folder is needed, and the other way.
             file("readme/x", 1),
+            file("readme/y/a", 1),
+            file("readme/y/b", 1),
+            file("README/Y", 1),
             file("DOCS", 1),
             file("Docs/b.md", 1),
         ]),
@@ -204,7 +207,17 @@ fn paths_that_are_one_where_case_is_ignored_are_copied_once() {
         .filter(|l| l.why == Left::Clash)
         .map(|l| l.path.as_str())
         .collect();
-    assert_eq!(clashes, ["makefile", "readme/x", "DOCS"]);
+    assert_eq!(
+        clashes,
+        [
+            "makefile",
+            "readme/x",
+            "readme/y/a",
+            "readme/y/b",
+            "README/Y",
+            "DOCS"
+        ]
+    );
     // Nothing left out counts against the total.
     assert_eq!(plan.bytes, 4);
 }
@@ -464,11 +477,13 @@ fn only_whole_folders_are_shared() {
 #[test]
 fn a_deep_tree_takes_few_steps_for_each_file() {
     // Steps, not seconds, so a slow machine can't fail it.
-    let steps = |names: &[&str]| {
+    let steps_after = |first: Vec<TreeEntry>, names: &[&str]| {
         let folders = "d/".repeat(2000);
         let files = names.iter().map(|n| file(&format!("{folders}{n}"), 1));
-        plan_in_steps(&tree(files.collect()), &CopyLimits::default()).1
+        let tree = tree(first.into_iter().chain(files).collect());
+        plan_in_steps(&tree, &CopyLimits::default()).1
     };
+    let steps = |names: &[&str]| steps_after(vec![], names);
     // The first file's names and folders are all new. Another one there
     // takes two: its name, and the folder both are in.
     assert_eq!(steps(&["a"]), 2001 + 2000);
@@ -481,4 +496,8 @@ fn a_deep_tree_takes_few_steps_for_each_file() {
         2001 + 1 + 1
     );
     assert_eq!(steps(&["a", ".claude/b", "c"]), 2001 + 2000 + 1 + 2);
+    // In a folder that can't be made, as a file has its name, each other one
+    // takes two as well.
+    let clash = steps_after(vec![file("D", 1)], &["a", "b", "c"]);
+    assert_eq!(clash, 1 + 2001 + 2000 + 2 + 2);
 }
