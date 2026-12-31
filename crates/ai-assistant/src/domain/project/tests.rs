@@ -189,6 +189,9 @@ fn paths_that_are_one_where_case_is_ignored_are_copied_once() {
             file("makefile", 1),
             // A file where a folder is needed, and the other way.
             file("readme/x", 1),
+            file("readme/y/a", 1),
+            file("readme/y/b", 1),
+            file("README/Y", 1),
             file("DOCS", 1),
             file("Docs/b.md", 1),
         ]),
@@ -204,7 +207,17 @@ fn paths_that_are_one_where_case_is_ignored_are_copied_once() {
         .filter(|l| l.why == Left::Clash)
         .map(|l| l.path.as_str())
         .collect();
-    assert_eq!(clashes, ["makefile", "readme/x", "DOCS"]);
+    assert_eq!(
+        clashes,
+        [
+            "makefile",
+            "readme/x",
+            "readme/y/a",
+            "readme/y/b",
+            "README/Y",
+            "DOCS"
+        ]
+    );
     // Nothing left out counts against the total.
     assert_eq!(plan.bytes, 4);
 }
@@ -389,19 +402,102 @@ fn names_a_disk_folds_together_are_copied_once() {
 }
 
 #[test]
-fn a_deep_tree_plans_quickly() {
-    // 2,000 files at the bottom of 2,000 nested folders: each file's
-    // folders are known after the first.
-    let folders = "d/".repeat(2000);
-    let entries = (0..2000)
-        .map(|n| file(&format!("{folders}f{n}"), 1))
-        .collect();
-    let started = std::time::Instant::now();
-    let plan = plan(&tree(entries), &CopyLimits::default());
-    assert_eq!(plan.files.len(), 2000);
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
+fn a_path_is_judged_the_same_whatever_came_before_it() {
+    // A folder's name is checked once for all that's in it. That mustn't
+    // let a path through, such as the second one in a `.claude` folder.
+    let paths: [&[u8]; 25] = [
+        b"a",
+        b"a/b",
+        b"a/b/c",
+        b"a/bc/d",
+        b"ab/c",
+        b".claude/a",
+        b".claude/b",
+        b"a/.claude/b",
+        b"a/.claude/b/c",
+        b"a/CLAUDE.md",
+        b"a/CLAUDE.md/b",
+        b"a/.git/config",
+        b"a/.git/hooks/b",
+        b"a/.gitignore",
+        b"a/../b",
+        b"a/../c",
+        b"a//b",
+        b"a//c",
+        b"a/b./c",
+        b"a/b./d",
+        b"a/\xff/b",
+        b"a/\xff/c",
+        "a/\u{e9}/b".as_bytes(),
+        "a/\u{e8}/b".as_bytes(),
+        b"",
+    ];
+    // Why the last of `entries` is left out, if it is.
+    let left = |entries: &[&[u8]]| {
+        let path = *entries.last().unwrap();
+        let entries = entries.iter().map(|p| entry(p, EntryKind::File, 1));
+        let plan = plan(&tree(entries.collect()), &CopyLimits::default());
+        let copied = copied(&plan).iter().any(|p| p.as_bytes() == path);
+        (!copied).then(|| plan.left_out.last().unwrap().why)
+    };
+    for path in paths {
+        let alone = left(&[path]);
+        for before in paths.into_iter().filter(|before| *before != path) {
+            let after = left(&[before, path]);
+            let clash = alone.is_none() && after == Some(Left::Clash);
+            assert!(
+                after == alone || clash,
+                "{:?} after {:?}: {after:?}, but alone {alone:?}",
+                String::from_utf8_lossy(path),
+                String::from_utf8_lossy(before),
+            );
+        }
+    }
+}
+
+#[test]
+fn only_whole_folders_are_shared() {
+    for (before, path, shared) in [
+        ("", "a/b", ""),
+        ("a/b/c", "a/b/d", "a/b/"),
+        ("a/b/c", "a/b", "a/"),
+        ("a/b", "a/b/c", "a/"),
+        ("a/b", "a/bc/d", "a/"),
+        ("ab/c", "a/c", ""),
+        ("\u{e9}/a", "\u{e8}/a", ""),
+    ] {
+        assert_eq!(
+            &path[..shared_folders(before, path)],
+            shared,
+            "{path} after {before}"
+        );
+    }
+}
+
+#[test]
+fn a_deep_tree_takes_few_steps_for_each_file() {
+    // Steps, not seconds, so a slow machine can't fail it.
+    let steps_after = |first: Vec<TreeEntry>, names: &[&str]| {
+        let folders = "d/".repeat(2000);
+        let files = names.iter().map(|n| file(&format!("{folders}{n}"), 1));
+        let tree = tree(first.into_iter().chain(files).collect());
+        plan_in_steps(&tree, &CopyLimits::default()).1
+    };
+    let steps = |names: &[&str]| steps_after(vec![], names);
+    // The first file's names and folders are all new. Another one there
+    // takes two: its name, and the folder both are in.
+    assert_eq!(steps(&["a"]), 2001 + 2000);
+    assert_eq!(steps(&["a", "b", "c"]), 2001 + 2000 + 2 + 2);
+    // One left out for a name takes one, whether that's its own name or a
+    // folder's, and whether or not a file there passed.
+    assert_eq!(steps(&["x.", "y.", "z."]), 2001 + 1 + 1);
+    assert_eq!(
+        steps(&[".claude/a", ".claude/b", ".claude/c"]),
+        2001 + 1 + 1
     );
+    assert_eq!(steps(&["a", ".claude/b", "c"]), 2001 + 2000 + 1 + 2);
+    // In a folder that can't be made, as a file has its name, each other one
+    // takes two as well.
+    let clash = steps_after(vec![file("D", 1)], &["a", "b", "c"]);
+    assert_eq!(clash, 1 + 2001 + 2000 + 2 + 2);
 }
