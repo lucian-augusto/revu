@@ -135,7 +135,8 @@ the one that holds only \"The line asked about\"";
 const CONTINUE: &str = "\
 You stopped at this turn's spending limit before you finished. The reviewer \
 allowed more: continue where you stopped. Don't start over or repeat what you \
-already wrote.";
+already wrote. What you asked to look up last may not have been looked up: if \
+you have no result for it and still need it, ask again.";
 
 /// What the agent is told about its working directory, on a turn that
 /// brings the pull request.
@@ -940,6 +941,7 @@ mod tests {
         let prompt = PromptPolicy::continue_turn();
         assert!(prompt.user.contains("continue where you stopped"));
         assert!(prompt.user.contains("Don't start over"));
+        assert!(prompt.user.contains("may not have been looked up"));
         assert!(!prompt.user.contains("untrusted-pr-data"));
         assert_eq!(prompt.files, None);
         assert!(prompt.system.ends_with(GUIDE));
