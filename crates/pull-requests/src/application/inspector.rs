@@ -214,6 +214,7 @@ mod tests {
                     line: 1,
                     side: DiffSide::Right,
                 }),
+                whole_file: Some(false),
             };
             Ok(Loaded {
                 items: vec![comment(1, None), comment(2, Some(1))],
@@ -239,7 +240,6 @@ mod tests {
                 first_comment: 1,
                 resolution: Resolution::Resolved { by: "mona".into() },
                 outdated: false,
-                whole_file: false,
             }]))
         }
     }
@@ -291,6 +291,11 @@ mod tests {
         assert_eq!(pr.threads.len(), 1);
         assert_eq!(pr.threads[0].resolution, Resolution::Unknown);
         assert_eq!(pr.threads[0].outdated, None);
+        assert_eq!(
+            pr.threads[0].whole_file,
+            Some(false),
+            "REST said it, without the statuses"
+        );
     }
 
     #[tokio::test]

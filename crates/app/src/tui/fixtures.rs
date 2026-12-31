@@ -170,6 +170,7 @@ pub fn inline(
             line,
             side,
         }),
+        whole_file: Some(false),
     }
 }
 
@@ -205,12 +206,10 @@ pub fn with_comments(number: u64) -> PullRequest {
         ),
         inline(4, None, "cy", "Stale remark", path, None),
     ]);
-    // As GitHub answers: open, outdated when not on a line, none on the
-    // whole file.
+    // As GitHub answers: open, and outdated when not on a line.
     for thread in &mut pr.threads {
         thread.resolution = Resolution::Open;
         thread.outdated = Some(thread.anchor.is_none());
-        thread.whole_file = Some(false);
     }
     pr
 }
