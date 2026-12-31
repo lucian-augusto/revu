@@ -3,6 +3,8 @@
 //! and whether its inline threads are resolved through GraphQL (REST
 //! doesn't say).
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use jiff::Timestamp;
 use revu_github::{MAX_PAGES, WEB_HOST};
@@ -119,11 +121,14 @@ impl PullRequestReader for GithubPullRequests {
 
     /// Pages of 100 threads, as many as the inline comments' pages hold.
     /// The cursor is GitHub's own, passed back as a variable. A page that
-    /// fails after the first keeps what was read, cut short.
+    /// fails or runs out of time after the first keeps what was read, cut
+    /// short.
     async fn thread_statuses(
         &self,
         id: &PullRequestRef,
+        within: Duration,
     ) -> Result<Loaded<ThreadStatus>, PullRequestError> {
+        let deadline = tokio::time::Instant::now() + within;
         let not_found = || PullRequestError::NotFound(id.to_string());
         let number = i32::try_from(id.number()).map_err(|_| not_found())?;
         let mut items = Vec::new();
@@ -136,17 +141,23 @@ impl PullRequestReader for GithubPullRequests {
                 "number": number,
                 "after": after,
             });
-            let response = match self
-                .client
-                .graphql::<ThreadsData>(THREADS_QUERY, variables)
-                .await
-            {
-                Ok(response) => response,
-                Err(error) if read > 0 => {
+            let page = self.client.graphql::<ThreadsData>(THREADS_QUERY, variables);
+            let response = match tokio::time::timeout_at(deadline, page).await {
+                Ok(Ok(response)) => response,
+                Ok(Err(error)) if read > 0 => {
                     tracing::warn!(%id, %error, "the threads' later pages couldn't be read");
                     return Ok(loaded(items, true, skipped));
                 }
-                Err(error) => return Err(to_domain_error(error)),
+                Ok(Err(error)) => return Err(to_domain_error(error)),
+                Err(_) if read > 0 => {
+                    tracing::warn!(%id, read, "the threads' later pages took too long");
+                    return Ok(loaded(items, true, skipped));
+                }
+                Err(_) => {
+                    return Err(PullRequestError::Provider(
+                        "GitHub took too long to say which threads are resolved".into(),
+                    ));
+                }
             };
             for error in &response.errors {
                 tracing::warn!(%id, %error, "GitHub reported an error with the threads");
