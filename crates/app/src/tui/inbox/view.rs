@@ -608,7 +608,7 @@ mod tests {
     #[test]
     fn the_ai_column_comes_with_the_first_question_and_shows_its_state() {
         use crossterm::event::KeyCode;
-        use revu_ai_assistant::domain::{AgentEvent, Ask, SessionId};
+        use revu_ai_assistant::domain::{AgentEvent, Ask, SessionId, Spend};
 
         use crate::tui::assistant;
         use crate::tui::fixtures::{id, loaded, loaded_inbox_with, press};
@@ -661,8 +661,8 @@ mod tests {
         assistant::ask(&mut app, Ask::FullReview).unwrap();
         press(&mut app, KeyCode::Char('q'));
         let capped = AgentEvent::Capped {
-            cap_usd: 1.0,
-            total_usd: Some(1.2),
+            cap: Spend::dollars(1.0),
+            total: None,
         };
         event(&mut app, 2, capped);
         assert_eq!(row(&app), "■");
