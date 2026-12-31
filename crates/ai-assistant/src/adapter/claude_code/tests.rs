@@ -5,11 +5,13 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Stdio;
+use std::time::Duration;
 
 use tempfile::TempDir;
+use tokio::time::{Instant, timeout};
 
 use super::*;
-use crate::domain::{ProjectFile, ProjectPath, Prompt, PromptPolicy, ScratchFile};
+use crate::domain::{ProjectFile, ProjectPath, Prompt, PromptPolicy, ScratchFile, Spend};
 
 struct Fake {
     dir: TempDir,
@@ -165,7 +167,7 @@ async fn a_turn_runs_locked_down_in_its_own_folder() {
             AgentEvent::Text("Looks fine.".into()),
             AgentEvent::Finished {
                 turns: Some(2),
-                total_usd: Some(0.05)
+                total: Some(Spend::dollars(0.05))
             },
         ]
     );
@@ -348,8 +350,8 @@ async fn the_spending_limit_is_passed_and_explained() {
     assert_eq!(
         events.last(),
         Some(&AgentEvent::Capped {
-            cap_usd: 0.25,
-            total_usd: Some(0.31)
+            cap: Spend::dollars(0.25),
+            total: Some(Spend::dollars(0.31))
         })
     );
     assert!(fake.log("args").contains("--max-budget-usd\n0.25\n"));
@@ -538,33 +540,6 @@ async fn an_exit_without_a_result_says_what_claude_said() {
         why.contains('3') && why.ends_with(": Not signed in"),
         "{why}"
     );
-}
-
-#[tokio::test]
-async fn lines_are_read_whole_and_bounded() {
-    let mut reader = BufReader::with_capacity(4, "ab\ncdefgh\nlast".as_bytes());
-    assert_eq!(next_line(&mut reader).await.unwrap(), Some(b"ab".to_vec()));
-    assert_eq!(
-        next_line(&mut reader).await.unwrap(),
-        Some(b"cdefgh".to_vec())
-    );
-    assert_eq!(
-        next_line(&mut reader).await.unwrap(),
-        Some(b"last".to_vec())
-    );
-    assert_eq!(next_line(&mut reader).await.unwrap(), None);
-
-    let long = vec![b'x'; MAX_LINE_BYTES + 10];
-    let mut reader = BufReader::new(long.as_slice());
-    assert!(next_line(&mut reader).await.is_err());
-}
-
-#[tokio::test]
-async fn only_the_end_of_stderr_is_kept() {
-    let text = format!("{}END", "x".repeat(10_000));
-    let kept = tail(text.as_bytes()).await;
-    assert_eq!(kept.len(), STDERR_TAIL_BYTES);
-    assert!(kept.ends_with("END"));
 }
 
 #[tokio::test]

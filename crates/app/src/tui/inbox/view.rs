@@ -650,7 +650,7 @@ mod tests {
         event(&mut app, 1, AgentEvent::Started(session));
         let ended = AgentEvent::Finished {
             turns: None,
-            total_usd: None,
+            total: None,
         };
         event(&mut app, 1, ended);
         assert_eq!(row(&app), "●");
