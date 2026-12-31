@@ -19,19 +19,18 @@
 mod command;
 mod events;
 
-use std::ffi::OsString;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
-use tokio::sync::{OnceCell, mpsc};
+use tokio::process::Child;
+use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until, timeout};
 
 use self::events::Line;
+use super::process::{Env, Program};
 use super::workdir::{SessionDir, Sessions};
 use crate::domain::{AgentEvent, AgentTurn, AssistError, SessionId};
 use crate::port::outbound::ReviewAgent;
@@ -61,8 +60,6 @@ impl Default for Limits {
 const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 /// How much of `claude`'s error output is kept to explain a failure.
 const STDERR_TAIL_BYTES: usize = 2_000;
-/// How long `claude --help` may take.
-const CHECK_TIME: Duration = Duration::from_secs(30);
 /// How long `claude` may take to exit after its result (it may still be
 /// saving the session a follow-up resumes) before it is killed.
 const EXIT_GRACE: Duration = Duration::from_secs(5);
@@ -70,53 +67,38 @@ const EXIT_GRACE: Duration = Duration::from_secs(5);
 /// stopped: something it started may hold the stream open.
 const STDERR_WAIT: Duration = Duration::from_secs(1);
 
+#[derive(Debug)]
 pub struct ClaudeCode {
     inner: Arc<Inner>,
 }
 
+#[derive(Debug)]
 struct Inner {
-    program: PathBuf,
+    program: Program,
     limits: Limits,
-    /// revu's environment, from which [`command::env`] keeps a few names.
-    parent_env: Vec<(OsString, OsString)>,
-    /// Set once `claude` passed the check: it has every option revu needs.
-    checked: OnceCell<()>,
     /// Each session's working directory: `claude --resume` looks for the
     /// session there.
     sessions: Sessions,
-}
-
-impl std::fmt::Debug for ClaudeCode {
-    // Not the environment: it may hold an API key.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ClaudeCode")
-            .field("program", &self.inner.program)
-            .field("limits", &self.inner.limits)
-            .finish_non_exhaustive()
-    }
 }
 
 impl ClaudeCode {
     pub fn new(program: impl Into<PathBuf>, limits: Limits) -> Self {
         Self {
             inner: Arc::new(Inner {
-                program: program.into(),
+                program: Program::new(program, &["--help"], &command::REQUIRED_OPTIONS),
                 limits,
-                parent_env: std::env::vars_os().collect(),
-                checked: OnceCell::new(),
                 sessions: Sessions::default(),
             }),
         }
     }
 
     /// Start from `env` instead of revu's environment: for tests.
-    pub fn with_env(self, env: Vec<(OsString, OsString)>) -> Self {
-        let inner = Arc::into_inner(self.inner).expect("not shared yet");
+    #[cfg(all(test, unix))]
+    fn with_env(self, env: Env) -> Self {
+        let mut inner = Arc::into_inner(self.inner).expect("not shared yet");
+        inner.program.parent_env = env;
         Self {
-            inner: Arc::new(Inner {
-                parent_env: env,
-                ..inner
-            }),
+            inner: Arc::new(inner),
         }
     }
 }
@@ -126,7 +108,7 @@ impl ReviewAgent for ClaudeCode {
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| AssistError::Start("no async runtime".into()))?;
         let dir = self.inner.sessions.open(&turn, || {
-            SessionDir::create(self.inner.claude_config().as_deref())
+            SessionDir::create(command::config_dir(&self.inner.env()).as_deref())
         })?;
         let (tx, rx) = mpsc::channel(64);
         runtime.spawn(Arc::clone(&self.inner).turn(turn, dir, tx));
@@ -150,30 +132,9 @@ enum Stop {
 }
 
 impl Inner {
-    /// Where `claude` keeps its data, as it will see its environment.
-    fn claude_config(&self) -> Option<PathBuf> {
-        command::config_dir(&command::env(&self.parent_env))
-    }
-
-    fn name(&self) -> String {
-        self.program
-            .file_name()
-            .unwrap_or(self.program.as_os_str())
-            .to_string_lossy()
-            .into_owned()
-    }
-
-    fn command(&self, dir: &Path) -> Command {
-        let mut command = Command::new(&self.program);
-        command
-            .env_clear()
-            .envs(command::env(&self.parent_env))
-            .current_dir(dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        command
+    /// The environment `claude` gets.
+    fn env(&self) -> Env {
+        command::env(&self.program.parent_env)
     }
 
     /// Run one turn, sending its events; the last says how it ended.
@@ -183,10 +144,10 @@ impl Inner {
         dir: Arc<SessionDir>,
         tx: mpsc::Sender<AgentEvent>,
     ) {
-        let result = match self.check(dir.path()).await {
-            Ok(()) => self.run_claude(&turn, &dir, &tx).await,
-            Err(e) => Stop::Failed(e.to_string()),
-        };
+        let result = self
+            .run_claude(&turn, &dir, &tx)
+            .await
+            .unwrap_or_else(|e| Stop::Failed(e.to_string()));
         // `claude` is gone: let the folder go before the last word, so a
         // closed session is removed by the time the caller hears the end.
         drop(dir);
@@ -198,113 +159,27 @@ impl Inner {
         let _ = tx.send(last).await;
     }
 
-    /// Check once that `claude` has every option revu needs.
-    async fn check(&self, dir: &Path) -> Result<(), AssistError> {
-        self.checked
-            .get_or_try_init(|| async {
-                let help = self.output(dir, "--help").await?;
-                match command::missing_option(&help) {
-                    None => Ok(()),
-                    Some(missing) => Err(AssistError::TooOld {
-                        program: self.name(),
-                        found: self.version(dir).await,
-                        missing: missing.to_owned(),
-                    }),
-                }
-            })
-            .await
-            .map(|_| ())
-    }
-
-    /// What `claude <option>` prints.
-    async fn output(&self, dir: &Path, option: &str) -> Result<String, AssistError> {
-        let mut command = self.command(dir);
-        command.arg(option);
-        let output = timeout(CHECK_TIME, command.output())
-            .await
-            .map_err(|_| AssistError::Start(format!("{} {option} took too long", self.name())))?
-            .map_err(|e| self.spawn_error(e))?;
-        if !output.status.success() {
-            // Broken rather than old: say what it said, not "update it".
-            let said = String::from_utf8_lossy(&output.stderr);
-            let said = said.trim();
-            let start = said.len().saturating_sub(500);
-            let start = (start..=said.len())
-                .find(|&i| said.is_char_boundary(i))
-                .unwrap_or(said.len());
-            let said = &said[start..];
-            let said = if said.is_empty() {
-                String::new()
-            } else {
-                format!(": {said}")
-            };
-            return Err(AssistError::Start(format!(
-                "{} {option} failed ({}){said}",
-                self.name(),
-                output.status
-            )));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    }
-
-    /// The version `claude` reports, or "(unknown version)".
-    async fn version(&self, dir: &Path) -> String {
-        let output = self.output(dir, "--version").await.unwrap_or_default();
-        let version: String = output
-            .split_whitespace()
-            .next()
-            .unwrap_or_default()
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
-            .take(40)
-            .collect();
-        if version.is_empty() {
-            "(unknown version)".to_owned()
-        } else {
-            version
-        }
-    }
-
-    fn spawn_error(&self, e: io::Error) -> AssistError {
-        if e.kind() == io::ErrorKind::NotFound {
-            AssistError::NotInstalled {
-                program: self.name(),
-            }
-        } else {
-            AssistError::Start(format!("{}: {e}", self.name()))
-        }
-    }
-
     async fn run_claude(
         &self,
         turn: &AgentTurn,
         dir: &Arc<SessionDir>,
         tx: &mpsc::Sender<AgentEvent>,
-    ) -> Stop {
-        let mut command = self.command(dir.path());
-        command
-            .args(command::args(
-                &turn.prompt.system,
-                self.limits.max_budget_usd,
-                turn.resume.as_ref(),
-            ))
-            .stdin(Stdio::piped());
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(e) => return Stop::Failed(self.spawn_error(e).to_string()),
-        };
+    ) -> Result<Stop, AssistError> {
+        let env = self.env();
+        self.program.check(dir.path(), &env).await?;
+        let mut command = self.program.command(dir.path(), &env);
+        command.args(command::args(
+            &turn.prompt.system,
+            self.limits.max_budget_usd,
+            turn.resume.as_ref(),
+        ));
+        let (mut child, mut stdin, stdout) = self.program.start(&mut command)?;
         // The prompt goes on stdin, then stdin closes.
-        if let Some(mut stdin) = child.stdin.take() {
-            let prompt = turn.prompt.user.clone();
-            tokio::spawn(async move {
-                let _ = stdin.write_all(prompt.as_bytes()).await;
-            });
-        }
+        let prompt = turn.prompt.user.clone();
+        tokio::spawn(async move {
+            let _ = stdin.write_all(prompt.as_bytes()).await;
+        });
         let stderr = child.stderr.take().map(|stderr| tokio::spawn(tail(stderr)));
-        let Some(stdout) = child.stdout.take() else {
-            stop_child(&mut child).await;
-            return Stop::Failed("no output from claude".into());
-        };
         // The time limit and cancelling cover the whole turn, waits
         // included; the process is killed however it ends.
         let deadline = Instant::now() + self.limits.time;
@@ -318,7 +193,7 @@ impl Inner {
             }
         };
         stop_child(&mut child).await;
-        stop
+        Ok(stop)
     }
 
     /// Follow a running `claude` until its turn ends.
@@ -359,7 +234,7 @@ impl Inner {
                 };
                 Stop::Failed(format!(
                     "{} stopped without finishing{status}{said}",
-                    self.name()
+                    self.program.name()
                 ))
             }
         }

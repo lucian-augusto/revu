@@ -1,9 +1,12 @@
 //! How `claude` is started: its options and its environment. Pure, so the
 //! lock-down can be read in one place and tested.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::PathBuf;
 
+use serde_json::json;
+
+use crate::adapter::process::{Env, SECRETS, folder, only};
 use crate::domain::SessionId;
 
 /// The only tools the agent gets: it reads and searches the files in its
@@ -27,7 +30,26 @@ pub const REQUIRED_OPTIONS: [&str; 7] = [
 /// change or fetch anything denied by name, should a later version add
 /// them back; and the usual places of secrets denied by name too, though
 /// `--restricted` already keeps reads in the working directory.
-pub const SETTINGS: &str = r#"{"disableAllHooks":true,"permissions":{"defaultMode":"dontAsk","deny":["Bash","Edit","Write","NotebookEdit","WebFetch","WebSearch","Read(~/.ssh/**)","Read(~/.config/gh/**)","Read(~/.gnupg/**)","Read(~/.aws/**)","Read(~/.config/gcloud/**)","Read(~/.kube/**)","Read(~/.netrc)","Read(~/.git-credentials)"]}}"#;
+fn settings() -> String {
+    let tools = [
+        "Bash",
+        "Edit",
+        "Write",
+        "NotebookEdit",
+        "WebFetch",
+        "WebSearch",
+    ]
+    .map(str::to_owned);
+    let secrets = SECRETS.map(|place| format!("Read(~/{place})"));
+    json!({
+        "disableAllHooks": true,
+        "permissions": {
+            "defaultMode": "dontAsk",
+            "deny": tools.into_iter().chain(secrets).collect::<Vec<_>>(),
+        },
+    })
+    .to_string()
+}
 
 /// The options for one turn. The prompt itself goes on stdin, never on the
 /// command line, where other programs on the machine could read it.
@@ -48,7 +70,7 @@ pub fn args(system: &str, max_budget_usd: f64, resume: Option<&SessionId>) -> Ve
         "--permission-mode",
         "dontAsk",
         "--settings",
-        SETTINGS,
+        &settings(),
         "--system-prompt",
         system,
         "--output-format",
@@ -111,48 +133,19 @@ const PASSED: [&str; 28] = [
 const SET: [(&str, &str); 1] = [("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")];
 
 /// The child's whole environment, from `parent`'s: only the names above.
-pub fn env(parent: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
-    let mut env: Vec<(OsString, OsString)> = parent
-        .iter()
-        .filter(|(name, _)| PASSED.iter().any(|kept| same_name(kept, name)))
-        .cloned()
-        .collect();
+pub fn env(parent: &Env) -> Env {
+    let mut env = only(parent, &PASSED);
     env.extend(SET.iter().map(|(k, v)| (k.into(), v.into())));
     env
 }
 
 /// Where a `claude` started with `env` keeps its data, sessions included:
-/// `CLAUDE_CONFIG_DIR`, else `.claude` in the home folder. Only an absolute
-/// path counts: `claude` runs in its working directory, where a relative
-/// one would point.
-pub fn config_dir(env: &[(OsString, OsString)]) -> Option<PathBuf> {
-    let get = |name: &str| {
-        env.iter()
-            .find(|(key, _)| same_name(name, key))
-            .map(|(_, value)| PathBuf::from(value))
-            .filter(|path| path.is_absolute())
-    };
-    get("CLAUDE_CONFIG_DIR").or_else(|| {
-        get(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|home| home.join(".claude"))
+/// `CLAUDE_CONFIG_DIR`, else `.claude` in the home folder.
+pub fn config_dir(env: &Env) -> Option<PathBuf> {
+    folder(env, "CLAUDE_CONFIG_DIR").or_else(|| {
+        let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        folder(env, home).map(|home| home.join(".claude"))
     })
-}
-
-/// Whether `name` is the variable `kept`. Windows ignores case in names
-/// (its search path is usually stored as `Path`); other systems don't.
-fn same_name(kept: &str, name: &OsStr) -> bool {
-    if cfg!(windows) {
-        name.to_str()
-            .is_some_and(|name| name.eq_ignore_ascii_case(kept))
-    } else {
-        OsStr::new(kept) == name
-    }
-}
-
-/// The first option revu needs that `help` doesn't mention.
-pub fn missing_option(help: &str) -> Option<&'static str> {
-    REQUIRED_OPTIONS
-        .into_iter()
-        .find(|option| !help.contains(option))
 }
 
 #[cfg(test)]
@@ -199,6 +192,7 @@ mod tests {
             "WebSearch",
             "Read(~/.ssh/**)",
             "Read(~/.config/gh/**)",
+            "Read(~/.netrc)",
         ] {
             assert!(denied.iter().any(|d| d == tool), "{tool}");
         }
@@ -221,7 +215,7 @@ mod tests {
 
     #[test]
     fn only_what_claude_needs_is_passed_on() {
-        let parent: Vec<(OsString, OsString)> = [
+        let parent: Env = [
             ("PATH", "/bin"),
             ("HOME", "/home/me"),
             ("ANTHROPIC_API_KEY", "sk"),
@@ -252,7 +246,7 @@ mod tests {
 
     #[test]
     fn claudes_config_folder_is_where_its_environment_says() {
-        let env = |pairs: &[(&str, &str)]| -> Vec<(OsString, OsString)> {
+        let env = |pairs: &[(&str, &str)]| -> Env {
             pairs.iter().map(|(k, v)| (k.into(), v.into())).collect()
         };
         let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
@@ -276,24 +270,6 @@ mod tests {
             Some(PathBuf::from(root).join(".claude"))
         );
         assert_eq!(config_dir(&env(&[(home, "me")])), None);
-        assert_eq!(config_dir(&[]), None);
-    }
-
-    #[test]
-    fn names_match_as_the_system_compares_them() {
-        // Windows stores its search path as `Path`; elsewhere `path` is
-        // another variable.
-        assert_eq!(same_name("PATH", OsStr::new("Path")), cfg!(windows));
-        assert_eq!(same_name("ComSpec", OsStr::new("COMSPEC")), cfg!(windows));
-        assert!(same_name("PATH", OsStr::new("PATH")));
-        assert!(!same_name("PATH", OsStr::new("PATHS")));
-    }
-
-    #[test]
-    fn a_claude_without_the_lock_down_is_found_out() {
-        let all = REQUIRED_OPTIONS.join(" ");
-        assert_eq!(missing_option(&all), None);
-        let old = all.replace("--restricted", "");
-        assert_eq!(missing_option(&old), Some("--restricted"));
+        assert_eq!(config_dir(&vec![]), None);
     }
 }
