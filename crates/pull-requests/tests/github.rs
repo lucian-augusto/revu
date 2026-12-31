@@ -3,6 +3,7 @@
 //! GitHub on this machine (`wiremock`). Nothing reaches GitHub.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use revu_github::{GithubClient, SecretString};
 use revu_kernel::PullRequestRef;
@@ -526,7 +527,7 @@ async fn thread_statuses_follow_the_cursor_and_skip_what_they_cant_place() {
         .mount(&server)
         .await;
 
-    let loaded = adapter.thread_statuses(&acme(42)).await.unwrap();
+    let loaded = adapter.thread_statuses(&acme(42), LIMIT).await.unwrap();
     let statuses: Vec<(u64, Resolution, bool)> = loaded
         .items
         .iter()
@@ -563,7 +564,7 @@ async fn a_failed_later_page_of_thread_statuses_keeps_the_first() {
         .mount(&server)
         .await;
 
-    let loaded = adapter.thread_statuses(&acme(42)).await.unwrap();
+    let loaded = adapter.thread_statuses(&acme(42), LIMIT).await.unwrap();
     assert_eq!(loaded.items.len(), 1);
     assert_eq!(loaded.items[0].first_comment, 1);
     assert!(loaded.gap.cut, "the rest wasn't read");
@@ -585,9 +586,62 @@ async fn a_later_page_without_the_pull_request_keeps_the_first() {
         .mount(&server)
         .await;
 
-    let loaded = adapter.thread_statuses(&acme(42)).await.unwrap();
+    let loaded = adapter.thread_statuses(&acme(42), LIMIT).await.unwrap();
     assert_eq!(loaded.items.len(), 1);
     assert!(loaded.gap.cut, "the rest wasn't read");
+}
+
+/// The time the status read gets in these tests: far more than a local
+/// answer takes.
+const LIMIT: Duration = Duration::from_secs(10);
+
+#[tokio::test]
+async fn a_later_page_that_runs_out_of_time_keeps_the_first() {
+    let (server, adapter) = github().await;
+    Mock::given(path("/graphql"))
+        .and(body_partial_json(json!({ "variables": { "after": null } })))
+        .respond_with(ok(threads(&[(Some(1), Some("mona"), false)], Some("c1"))))
+        .mount(&server)
+        .await;
+    Mock::given(path("/graphql"))
+        .and(body_partial_json(json!({ "variables": { "after": "c1" } })))
+        .respond_with(ok(threads(&[(Some(7), None, false)], None)).set_delay(LIMIT))
+        .mount(&server)
+        .await;
+
+    let started = Instant::now();
+    let loaded = adapter
+        .thread_statuses(&acme(42), Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(loaded.items.len(), 1);
+    assert_eq!(loaded.items[0].first_comment, 1);
+    assert!(loaded.gap.cut, "the rest wasn't read");
+}
+
+#[tokio::test]
+async fn a_first_page_that_runs_out_of_time_is_an_error() {
+    let (server, adapter) = github().await;
+    Mock::given(path("/graphql"))
+        .respond_with(ok(threads(&[(Some(1), Some("mona"), false)], None)).set_delay(LIMIT))
+        .mount(&server)
+        .await;
+
+    let started = Instant::now();
+    let result = adapter
+        .thread_statuses(&acme(42), Duration::from_millis(300))
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(result.is_err(), "{result:?}");
 }
 
 #[tokio::test]

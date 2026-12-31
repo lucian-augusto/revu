@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
 use revu_kernel::PullRequestRef;
 
@@ -28,10 +30,12 @@ pub trait PullRequestReader: Send + Sync {
         &self,
         id: &PullRequestRef,
     ) -> Result<Loaded<ReviewComment>, PullRequestError>;
-    /// Whether each inline thread is resolved, and outdated. A pull request
-    /// opens without it: its threads then say they don't know.
+    /// Whether each inline thread is resolved, and outdated, read `within`
+    /// that time: what was read by then, cut short, if there was more. A
+    /// pull request opens without it: its threads then say they don't know.
     async fn thread_statuses(
         &self,
         id: &PullRequestRef,
+        within: Duration,
     ) -> Result<Loaded<ThreadStatus>, PullRequestError>;
 }

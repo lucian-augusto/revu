@@ -13,6 +13,10 @@ use crate::port::outbound::PullRequestReader;
 /// they only add to the pull request, so they never hold it up for long.
 const STATUS_LIMIT: Duration = Duration::from_secs(10);
 
+/// The reader keeps to the limit itself, keeping what it read by then;
+/// this much later, a reader that didn't is no longer waited for.
+const GRACE: Duration = Duration::from_secs(1);
+
 /// Application service: loads a pull request through the reader.
 pub struct PullRequestInspector {
     reader: Arc<dyn PullRequestReader>,
@@ -51,7 +55,11 @@ impl InspectPullRequest for PullRequestInspector {
     async fn open(&self, id: &PullRequestRef) -> Result<PullRequest, PullRequestError> {
         let reader = &self.reader;
         let statuses = async {
-            let read = tokio::time::timeout(self.status_limit, reader.thread_statuses(id)).await;
+            let read = tokio::time::timeout(
+                self.status_limit + GRACE,
+                reader.thread_statuses(id, self.status_limit),
+            )
+            .await;
             Ok::<_, PullRequestError>(match read {
                 Ok(Ok(statuses)) => Some(statuses),
                 Ok(Err(error)) => {
@@ -132,6 +140,8 @@ mod tests {
         fail_statuses: bool,
         /// The status read never ends.
         hang_statuses: bool,
+        /// The time the status read was given.
+        within: Mutex<Option<Duration>>,
     }
 
     impl FakeReader {
@@ -228,8 +238,10 @@ mod tests {
         async fn thread_statuses(
             &self,
             _: &PullRequestRef,
+            within: Duration,
         ) -> Result<Loaded<ThreadStatus>, PullRequestError> {
             self.ask("thread_statuses");
+            *self.within.lock().unwrap() = Some(within);
             if self.hang_statuses {
                 std::future::pending::<()>().await;
             }
@@ -276,6 +288,25 @@ mod tests {
             .unwrap();
         assert_eq!(pr.threads[0].resolution, Resolution::Unknown);
         assert_eq!(pr.threads[0].outdated, None);
+    }
+
+    #[tokio::test]
+    async fn the_status_read_is_given_the_limit() {
+        let reader = Arc::new(FakeReader::default());
+        let inspector = PullRequestInspector::new(reader.clone())
+            .with_status_limit(Duration::from_millis(1234));
+        inspector.open(&id()).await.unwrap();
+        assert_eq!(
+            *reader.within.lock().unwrap(),
+            Some(Duration::from_millis(1234))
+        );
+        // Unless told otherwise, ten seconds.
+        let reader = Arc::new(FakeReader::default());
+        PullRequestInspector::new(reader.clone())
+            .open(&id())
+            .await
+            .unwrap();
+        assert_eq!(*reader.within.lock().unwrap(), Some(STATUS_LIMIT));
     }
 
     #[tokio::test]
