@@ -7,7 +7,8 @@ use std::time::Instant;
 use anyhow::Context;
 
 use crate::config::{Assistant, Checkouts, Config, CostCap};
-use revu_ai_assistant::adapter::claude_code::{ClaudeCode, Limits};
+use revu_ai_assistant::adapter::Limits;
+use revu_ai_assistant::adapter::claude_code::ClaudeCode;
 use revu_ai_assistant::adapter::git::GitCheckouts;
 use revu_ai_assistant::application::AssistantService;
 use revu_ai_assistant::domain::CopyLimits;
