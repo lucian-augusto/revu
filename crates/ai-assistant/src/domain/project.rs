@@ -242,26 +242,27 @@ pub struct CopyPlan {
 
 /// Which of `tree`'s entries to copy, within `limits`.
 pub fn plan(tree: &Tree, limits: &CopyLimits) -> CopyPlan {
+    plan_in_steps(tree, limits).0
+}
+
+/// The plan, and the steps it took: names checked and folders looked up. A
+/// few for each entry, however deep the tree is, which tests hold it to.
+fn plan_in_steps(tree: &Tree, limits: &CopyLimits) -> (CopyPlan, usize) {
     let mut plan = CopyPlan {
         more: tree.more,
         ..CopyPlan::default()
     };
-    // Each path as a disk that ignores case sees it: a file, or a folder
-    // some file is in.
-    let mut taken: HashMap<String, bool> = HashMap::new();
+    let mut names = Names::default();
+    let mut taken = Taken::default();
     for entry in &tree.entries {
         let mut leave = |why| plan.left_out.push(LeftOut::new(&entry.path, why));
-        let path = match ProjectPath::parse(&entry.path) {
+        let path = match names.check(&entry.path) {
             Ok(path) => path,
-            Err(problem) => {
-                leave(Left::Path(problem));
+            Err(why) => {
+                leave(why);
                 continue;
             }
         };
-        if is_agent_config(&path) {
-            leave(Left::AgentConfig);
-            continue;
-        }
         match entry.kind {
             EntryKind::Symlink => {
                 leave(Left::Link);
@@ -283,25 +284,69 @@ pub fn plan(tree: &Tree, limits: &CopyLimits) -> CopyPlan {
             leave(Left::Total);
             continue;
         }
-        if !claim(&mut taken, &path) {
+        if !taken.claim(&path) {
             leave(Left::Clash);
             continue;
         }
         plan.bytes += entry.size;
         plan.files.push((path, entry.clone()));
     }
-    plan
+    (plan, names.checked + taken.looked_up)
 }
 
-/// Whether `path` is one an agent may load as instructions or settings,
-/// in any case: `CLAUDE.md`, `CLAUDE.local.md` or `.mcp.json` at any
-/// depth, or anything with a `.claude` part.
-fn is_agent_config(path: &ProjectPath) -> bool {
-    path.parts().map(fold).any(|part| {
-        [".claude", "claude.md", "claude.local.md", ".mcp.json"]
-            .iter()
-            .any(|name| part == *name)
-    })
+/// Checks the names in paths. git lists a folder's entries together, so
+/// each folder's name is checked once, not for each file in it.
+#[derive(Default)]
+struct Names {
+    /// The last path, as far as its names passed: whole, or the folders
+    /// before the first name that didn't.
+    passed: String,
+    /// How many names were checked.
+    checked: usize,
+}
+
+impl Names {
+    /// `bytes` as a path to copy, or why it's left out. Its names are
+    /// checked from the top, but for the folders known to pass.
+    fn check(&mut self, bytes: &[u8]) -> Result<ProjectPath, Left> {
+        let path = std::str::from_utf8(bytes).map_err(|_| Left::Path(PathProblem::NotUtf8))?;
+        let mut good = shared_folders(&self.passed, path);
+        for name in path[good..].split('/') {
+            self.checked += 1;
+            if let Err(why) = check_name(name) {
+                path[..good].clone_into(&mut self.passed);
+                return Err(why);
+            }
+            good += name.len() + 1;
+        }
+        path.clone_into(&mut self.passed);
+        Ok(ProjectPath(path.to_owned()))
+    }
+}
+
+/// A name in a path to copy: safe to create, and not one an agent loads.
+fn check_name(name: &str) -> Result<(), Left> {
+    check_part(name).map_err(Left::Path)?;
+    if is_agent_config(name) {
+        return Err(Left::AgentConfig);
+    }
+    Ok(())
+}
+
+/// How many bytes of `path` are folders that `before` is in too.
+fn shared_folders(before: &str, path: &str) -> usize {
+    let same = before.bytes().zip(path.bytes()).take_while(|(a, b)| a == b);
+    path.as_bytes()[..same.count()]
+        .iter()
+        .rposition(|b| *b == b'/')
+        .map_or(0, |slash| slash + 1)
+}
+
+/// Whether an agent may load what has this name, or is in a folder with
+/// it, as instructions or settings: `CLAUDE.md`, `CLAUDE.local.md`,
+/// `.mcp.json` or `.claude`, in any case.
+fn is_agent_config(name: &str) -> bool {
+    [".claude", "claude.md", "claude.local.md", ".mcp.json"].contains(&fold(name).as_str())
 }
 
 /// `text` as a disk that ignores case may see it: `ſ` is `s`, `ß` and `ẞ`
@@ -313,31 +358,50 @@ fn fold(text: &str) -> String {
     text.to_lowercase().to_uppercase().to_lowercase()
 }
 
-/// Take `path` for a file, and its parents for folders, as a disk that
-/// ignores case sees them. `false`, taking nothing, if one is taken the
-/// other way, or the file's path is taken at all.
-fn claim(taken: &mut HashMap<String, bool>, path: &ProjectPath) -> bool {
-    let folded = fold(path.as_str());
-    if taken.contains_key(&folded) {
-        return false;
-    }
-    // Its folders, nearest first, up to the first one already taken as a
-    // folder: those above that one were checked when it was taken.
-    let mut new = Vec::new();
-    let mut end = folded.len();
-    while let Some(slash) = folded[..end].rfind('/') {
-        match taken.get(&folded[..slash]) {
-            Some(true) => return false,
-            Some(false) => break,
-            None => new.push(slash),
+/// The paths taken so far, as a disk that ignores case sees them.
+#[derive(Default)]
+struct Taken {
+    /// Each path, and whether it's a file, not a folder. Whole paths, yet
+    /// bounded: folders count against the tree's limit, and no path is over
+    /// `MAX_PATH_BYTES`. By default that's 20,000 of 4 KiB, 80 MB, or 240
+    /// in letters that fold to three times their bytes.
+    paths: HashMap<String, bool>,
+    /// How many folders were looked up.
+    looked_up: usize,
+}
+
+impl Taken {
+    /// Take `path` for a file, and its parents for folders. `false` if one
+    /// is taken the other way, or the file's path is taken at all.
+    fn claim(&mut self, path: &ProjectPath) -> bool {
+        let folded = fold(path.as_str());
+        if self.paths.contains_key(&folded) {
+            return false;
         }
-        end = slash;
+        // Its folders, nearest first, up to the first one already taken:
+        // those above that one were checked when it was taken.
+        let mut new = Vec::new();
+        let mut under_a_file = false;
+        let mut end = folded.len();
+        while let Some(slash) = folded[..end].rfind('/') {
+            self.looked_up += 1;
+            if let Some(&is_file) = self.paths.get(&folded[..slash]) {
+                under_a_file = is_file;
+                break;
+            }
+            new.push(slash);
+            end = slash;
+        }
+        // Folders under a file can't be made any more than it can be one:
+        // taken as files, they stop the next path in them at once.
+        for slash in new {
+            self.paths.insert(folded[..slash].to_owned(), under_a_file);
+        }
+        if !under_a_file {
+            self.paths.insert(folded, true);
+        }
+        !under_a_file
     }
-    for slash in new {
-        taken.insert(folded[..slash].to_owned(), false);
-    }
-    taken.insert(folded, true);
-    true
 }
 
 /// A file of the copy.

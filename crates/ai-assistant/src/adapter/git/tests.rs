@@ -440,6 +440,25 @@ fn a_tree_of_folders_alone_stops_at_the_limit_at_once() {
 }
 
 #[test]
+fn folders_count_in_every_branch_that_holds_them() {
+    // 40 folders that all hold the same tree, nine folders and a file at
+    // the bottom: git keeps that tree once, but lists it 40 times. The
+    // copy's plan keeps each folder's path, so few files mustn't mean few
+    // entries: 50 are four branches of 11 and part of a fifth.
+    let repo = Repo::new();
+    let mktree = |lines: String| repo.git_in(&repo.dir(), &["mktree"], lines.as_bytes());
+    let mut tree = mktree(format!("100644 blob {}\tf\n", repo.blob(b"x\n")));
+    for _ in 0..9 {
+        tree = mktree(format!("040000 tree {tree}\td\n"));
+    }
+    let branches = (10..50).map(|n| format!("040000 tree {tree}\tb{n}\n"));
+    let head = repo.git(&["commit-tree", &mktree(branches.collect()), "-m", "x"]);
+    let listed = repo.checkout().tree(&sha(&head), 50).unwrap();
+    assert!(listed.more);
+    assert_eq!(listed.entries.len(), 4);
+}
+
+#[test]
 fn a_tree_of_long_names_nested_deep_stops_at_the_first_long_path() {
     // 2,048 folders, each named with 1,000 bytes and holding a file: git
     // stores it in a few megabytes and would list it as about 4 GB of

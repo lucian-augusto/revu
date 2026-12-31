@@ -1198,8 +1198,15 @@ mod tests {
             row_after(&shown, "not on a line").contains("· on the whole file"),
             "{shown:#?}"
         );
-        // GitHub didn't say: neither.
+        // The status read failed: REST still says it's on the whole file.
         pr.threads[2].outdated = None;
+        pr.threads[2].resolution = revu_pull_requests::domain::Resolution::Unknown;
+        let cy = row_after(&rows(&app_with(pr.clone())), "not on a line");
+        assert!(
+            cy.contains("· on the whole file") && cy.contains("· resolution unknown"),
+            "{cy}"
+        );
+        // GitHub didn't say: neither.
         pr.threads[2].whole_file = None;
         let cy = row_after(&rows(&app_with(pr)), "not on a line");
         assert!(

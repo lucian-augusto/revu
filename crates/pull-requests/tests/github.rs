@@ -591,34 +591,6 @@ async fn a_later_page_without_the_pull_request_keeps_the_first() {
 }
 
 #[tokio::test]
-async fn a_thread_on_a_whole_file_says_so() {
-    let (server, adapter) = github().await;
-    let node = |id: &str, subject: &str| {
-        json!({
-            "isResolved": false, "isOutdated": false, "resolvedBy": null,
-            "subjectType": subject,
-            "comments": { "nodes": [{ "fullDatabaseId": id }] },
-        })
-    };
-    let page = json!({ "data": { "repository": { "pullRequest": { "reviewThreads": {
-        "pageInfo": { "hasNextPage": false, "endCursor": null },
-        "nodes": [node("1", "FILE"), node("2", "LINE")],
-    }}}}});
-    Mock::given(path("/graphql"))
-        .respond_with(ok(page))
-        .mount(&server)
-        .await;
-
-    let loaded = adapter.thread_statuses(&acme(42)).await.unwrap();
-    let whole: Vec<(u64, bool)> = loaded
-        .items
-        .iter()
-        .map(|s| (s.first_comment, s.whole_file))
-        .collect();
-    assert_eq!(whole, [(1, true), (2, false)]);
-}
-
-#[tokio::test]
 async fn a_pull_request_loads_whole_from_its_five_reads() {
     let (server, adapter) = github().await;
     mount_pull_request(&server, ok(json!([file("src/limits.rs")]))).await;
