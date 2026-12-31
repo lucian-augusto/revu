@@ -399,9 +399,11 @@ no second, weaker setup.
   - two paths that are one where case is ignored (folded fully: `ſ` is `s`, `ß` and `ẞ` are `ss`), or a file
     where another path needs a folder: the first wins. Two Unicode forms of one name (`é` as one character or
     two) are left to the disk, which alone knows its rules: each file is created only if it isn't there.
-  - instructions or settings an agent may load from the folders it reads: `CLAUDE.md`, `CLAUDE.local.md` and
-    `.mcp.json` at any depth and in any case (folded too: `.mcp.jſon`), and anything in a `.claude` folder. In
-    the copy they'd be the PR author's instructions to the agent; the diff still shows any change to them.
+  - instructions or settings an agent may load from the folders it reads, at any depth and in any case (folded too:
+    `.mcp.jſon`). Claude Code's are `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json` and anything in a `.claude` folder;
+    Devin's are `AGENTS.md`, `AGENTS.local.md`, `AGENT.md` and anything in a `.devin` folder, whose commands it runs
+    (§7.2). The copy is the same whichever agent gets it. There they'd be the PR author's instructions to the agent;
+    the diff still shows any change to them.
   Links and submodules are listed, never copied. A file over the limit for one file (1 MiB by default), past the
   limit for all (50 MB), or binary (a NUL in its first 8,000 bytes) is left out and listed; the copy goes on.
   Binaries are found only once read and don't count against the total: up to twice the total is read, and the

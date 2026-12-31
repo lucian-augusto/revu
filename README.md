@@ -99,9 +99,9 @@ own folder, and says in the assistant tab where it came from and how much was co
 files only, from git's objects: nothing uncommitted, nothing outside the repository, and it never runs the
 assistant in your clone. It never fetches: if the clone doesn't have the pull request's commits, it says
 which `git fetch` would add them and the review goes on from the diff. Files an agent could take as
-instructions (`CLAUDE.md`, `.claude/`, `.mcp.json`), links, submodules, binaries and very large files are
-left out and listed for the assistant. Names match GitHub's without regard to case. Bare clones aren't
-supported.
+instructions (such as `CLAUDE.md`, `AGENTS.md`, `.claude/` and `.devin/`), links, submodules, binaries and
+very large files are left out and listed for the assistant. Names match GitHub's without regard to case. Bare
+clones aren't supported.
 
 A mistake in the file, such as an unknown key or an invalid name, stops `revu` with a message that says
 where.

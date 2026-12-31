@@ -182,9 +182,10 @@ pub enum Left {
     /// Holds a NUL byte near its start, as git judges binary files.
     Binary,
     /// Instructions or settings an agent may load from the folders it
-    /// reads: `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`, anything in a
-    /// `.claude` folder. In the copy they would be the PR author's
-    /// instructions to the agent.
+    /// reads: Claude Code's (`CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`,
+    /// anything in a `.claude` folder) and Devin's (`AGENTS.md`,
+    /// `AGENTS.local.md`, `AGENT.md`, anything in a `.devin` folder). In
+    /// the copy they would be the PR author's instructions to the agent.
     AgentConfig,
 }
 
@@ -343,10 +344,20 @@ fn shared_folders(before: &str, path: &str) -> usize {
 }
 
 /// Whether an agent may load what has this name, or is in a folder with
-/// it, as instructions or settings: `CLAUDE.md`, `CLAUDE.local.md`,
-/// `.mcp.json` or `.claude`, in any case.
+/// it, as instructions or settings, in any case: Claude Code's, then
+/// Devin's, which runs the commands set in a `.devin` folder.
 fn is_agent_config(name: &str) -> bool {
-    [".claude", "claude.md", "claude.local.md", ".mcp.json"].contains(&fold(name).as_str())
+    [
+        ".claude",
+        "claude.md",
+        "claude.local.md",
+        ".mcp.json",
+        ".devin",
+        "agents.md",
+        "agents.local.md",
+        "agent.md",
+    ]
+    .contains(&fold(name).as_str())
 }
 
 /// `text` as a disk that ignores case may see it: `ſ` is `s`, `ß` and `ẞ`
