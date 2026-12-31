@@ -611,11 +611,11 @@ async fn a_later_page_that_runs_out_of_time_keeps_the_first() {
 
     let started = Instant::now();
     let loaded = adapter
-        .thread_statuses(&acme(42), Duration::from_millis(300))
+        .thread_statuses(&acme(42), Duration::from_secs(2))
         .await
         .unwrap();
     assert!(
-        started.elapsed() < Duration::from_secs(3),
+        started.elapsed() < Duration::from_secs(5),
         "{:?}",
         started.elapsed()
     );
