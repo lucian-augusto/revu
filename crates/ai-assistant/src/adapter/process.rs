@@ -125,11 +125,16 @@ fn same_name(kept: &str, name: &OsStr) -> bool {
     }
 }
 
-/// An agent's program.
+/// An agent's program, and the options it must have.
 pub struct Program {
     path: PathBuf,
     /// revu's environment, from which each adapter keeps a few names.
     pub parent_env: Env,
+    /// What makes it print its options.
+    help: &'static [&'static str],
+    /// Those revu relies on. Fixed here, not given to each check: only the
+    /// first one looks, so another with more would pass unseen.
+    options: &'static [&'static str],
     /// Set once the program passed [`Program::check`].
     checked: OnceCell<()>,
 }
@@ -142,10 +147,18 @@ impl std::fmt::Debug for Program {
 }
 
 impl Program {
-    pub fn new(path: impl Into<PathBuf>) -> Self {
+    /// The program at `path`, which prints its options when run with `help`
+    /// and must have every one of `options`.
+    pub fn new(
+        path: impl Into<PathBuf>,
+        help: &'static [&'static str],
+        options: &'static [&'static str],
+    ) -> Self {
         Self {
             path: path.into(),
             parent_env: std::env::vars_os().collect(),
+            help,
+            options,
             checked: OnceCell::new(),
         }
     }
@@ -172,19 +185,13 @@ impl Program {
         command
     }
 
-    /// Check once that the program has every one of `options`, by what
-    /// `help` prints: a version without the lock-down never runs.
-    pub async fn check(
-        &self,
-        dir: &Path,
-        env: &Env,
-        help: &[&str],
-        options: &[&str],
-    ) -> Result<(), AssistError> {
+    /// Check once that the program has the options it must: a version
+    /// without the lock-down never runs.
+    pub async fn check(&self, dir: &Path, env: &Env) -> Result<(), AssistError> {
         self.checked
             .get_or_try_init(|| async {
-                let said = self.output(dir, env, help).await?;
-                match options.iter().find(|option| !said.contains(**option)) {
+                let said = self.output(dir, env, self.help).await?;
+                match self.options.iter().find(|option| !said.contains(**option)) {
                     None => Ok(()),
                     Some(missing) => Err(AssistError::TooOld {
                         program: self.name(),
