@@ -172,6 +172,8 @@ impl Inner {
         tool_uses: &mut usize,
         started: &mut bool,
     ) -> Result<AgentEvent, Stop> {
+        use crate::domain::Spend;
+
         let not_allowed = |tool: &str| !command::TOOLS.contains(&tool);
         let unreported = || {
             Stop::failed(
@@ -244,12 +246,12 @@ impl Inner {
             } => Ok(if subtype == "success" && !is_error {
                 AgentEvent::Finished {
                     turns,
-                    total_usd: cost_usd,
+                    total: cost_usd.map(Spend::dollars),
                 }
             } else if subtype == "error_max_budget_usd" {
                 AgentEvent::Capped {
-                    cap_usd: self.limits.max_budget_usd,
-                    total_usd: cost_usd,
+                    cap: Spend::dollars(self.limits.max_budget_usd),
+                    total: cost_usd.map(Spend::dollars),
                 }
             } else {
                 AgentEvent::Failed(match subtype.as_str() {
