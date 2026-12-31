@@ -608,7 +608,7 @@ mod tests {
     #[test]
     fn the_ai_column_comes_with_the_first_question_and_shows_its_state() {
         use crossterm::event::KeyCode;
-        use revu_ai_assistant::domain::{AgentEvent, Ask};
+        use revu_ai_assistant::domain::{AgentEvent, Ask, SessionId};
 
         use crate::tui::assistant;
         use crate::tui::fixtures::{id, loaded, loaded_inbox_with, press};
@@ -634,21 +634,46 @@ mod tests {
                 .unwrap()
                 .to_owned()
         };
+        let event = |app: &mut App, turn: u64, event: AgentEvent| {
+            update(
+                app,
+                Msg::Assistant {
+                    id: id(1),
+                    turn,
+                    event,
+                },
+            );
+        };
         assert!(render(&app).contains(" AI "), "{}", render(&app));
         assert_eq!(row(&app), crate::tui::view::spinner(&app));
+        let session = SessionId::parse("s-1").unwrap();
+        event(&mut app, 1, AgentEvent::Started(session));
         let ended = AgentEvent::Finished {
             turns: None,
             total_usd: None,
         };
-        update(
-            &mut app,
-            Msg::Assistant {
-                id: id(1),
-                turn: 1,
-                event: ended,
-            },
-        );
+        event(&mut app, 1, ended);
         assert_eq!(row(&app), "●");
+
+        // A turn stopped at its spending limit can be continued.
+        press(&mut app, KeyCode::Enter);
+        loaded(&mut app, 1, Ok(1));
+        assistant::ask(&mut app, Ask::FullReview).unwrap();
+        press(&mut app, KeyCode::Char('q'));
+        let capped = AgentEvent::Capped {
+            cap_usd: 1.0,
+            total_usd: Some(1.2),
+        };
+        event(&mut app, 2, capped);
+        assert_eq!(row(&app), "■");
+
+        // The turn that continues it fails.
+        press(&mut app, KeyCode::Enter);
+        loaded(&mut app, 1, Ok(1));
+        assistant::ask(&mut app, Ask::Continue).unwrap();
+        press(&mut app, KeyCode::Char('q'));
+        event(&mut app, 3, AgentEvent::Failed("the agent stopped".into()));
+        assert_eq!(row(&app), "✗");
     }
 
     #[test]
