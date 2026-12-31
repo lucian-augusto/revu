@@ -420,6 +420,29 @@ mod tests {
     }
 
     #[test]
+    fn a_total_in_another_unit_starts_the_count_over() {
+        // Dollars can't be taken from ACUs.
+        let mut session = AgentSession::new();
+        let mut cost = |total: Spend| {
+            session.begin(&Ask::FullReview).unwrap();
+            session.apply(AgentEvent::Finished {
+                turns: None,
+                total: Some(total),
+            });
+            match session.transcript().last() {
+                Some(Entry::Finished { cost: Some(c), .. }) => (c.turn, c.total),
+                other => panic!("no cost: {other:?}"),
+            }
+        };
+        cost(Spend::dollars(0.25));
+        assert_eq!(cost(Spend::acus(0.5)), (Spend::acus(0.5), Spend::acus(0.5)));
+        assert_eq!(
+            cost(Spend::acus(0.75)),
+            (Spend::acus(0.25), Spend::acus(0.75))
+        );
+    }
+
+    #[test]
     fn one_turn_at_a_time() {
         let mut session = AgentSession::new();
         session.begin(&Ask::FullReview).unwrap();
