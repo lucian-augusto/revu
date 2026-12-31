@@ -85,7 +85,7 @@ impl ClaudeCode {
     pub fn new(program: impl Into<PathBuf>, limits: Limits) -> Self {
         Self {
             inner: Arc::new(Inner {
-                program: Program::new(program),
+                program: Program::new(program, &["--help"], &command::REQUIRED_OPTIONS),
                 limits,
                 sessions: Sessions::default(),
             }),
@@ -166,9 +166,7 @@ impl Inner {
         tx: &mpsc::Sender<AgentEvent>,
     ) -> Result<Stop, AssistError> {
         let env = self.env();
-        self.program
-            .check(dir.path(), &env, &["--help"], &command::REQUIRED_OPTIONS)
-            .await?;
+        self.program.check(dir.path(), &env).await?;
         let mut command = self.program.command(dir.path(), &env);
         command.args(command::args(
             &turn.prompt.system,
