@@ -7,6 +7,8 @@
 //! read as data: cleaned of hidden characters, bounded, and never acted on.
 //! A place is only a claim; the caller checks it against the diff.
 
+use std::fmt;
+
 use revu_kernel::text::plain;
 
 /// Most findings read from one answer.
@@ -31,49 +33,162 @@ pub struct Finding {
     pub places: Vec<Place>,
 }
 
-/// A line a finding names: `calc.rs:10`, or the first line of
-/// `calc.rs:1-11`.
+/// The lines a finding names: `calc.rs:10`, or `calc.rs:1-11`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
     pub path: String,
+    /// The first line.
     pub line: u32,
+    /// The last line: `line` unless it names a range.
+    pub last: u32,
+}
+
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.last == self.line {
+            write!(f, "{}:{}", self.path, self.line)
+        } else {
+            write!(f, "{}:{}-{}", self.path, self.line, self.last)
+        }
+    }
 }
 
 /// The findings in `text`, in order.
+///
+/// A finding runs from its heading to the next heading, bold paragraph or
+/// rule of the review, or to a paragraph that starts at the line's start
+/// after a blank line: the review's own words, not the finding's bullets.
+/// Code blocks are kept as text but never read for headings or places.
 pub fn findings(text: &str) -> Vec<Finding> {
+    // Tabs as spaces: `plain` drops them, and code would lose its indents.
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| plain(&line.replace('\t', "    ")))
+        .collect();
+    let code = code_lines(&lines);
     let mut found = Vec::new();
     let mut current: Option<(Finding, Vec<String>)> = None;
-    let mut fenced = false;
-    for line in text.lines() {
-        let clean = plain(line);
-        let fence = clean.trim_start().starts_with("```") || clean.trim_start().starts_with("~~~");
-        if !fenced {
-            if let Some(heading) = heading(&clean) {
+    let mut after_blank = false;
+    for (line, &code) in lines.iter().zip(&code) {
+        if !code {
+            if let Some(heading) = heading(line) {
                 finish(&mut found, current.take());
                 if found.len() == MAX_FINDINGS {
                     return found;
                 }
-                current = Some((heading, vec![clean]));
+                current = Some((heading, vec![line.clone()]));
+                after_blank = false;
                 continue;
             }
-            // Another paragraph or a heading of the review: the finding is over.
-            let ends = clean.starts_with("**") || clean.starts_with('#');
-            if ends {
+            let ends = line.starts_with("**")
+                || line.starts_with('#')
+                || is_rule(line)
+                || (after_blank && !line.starts_with(' ') && marker(line).is_none());
+            if ends && !line.trim().is_empty() {
                 finish(&mut found, current.take());
             }
         }
-        if let Some((finding, lines)) = &mut current {
-            if !fenced {
-                places(&clean, &mut finding.places);
+        if let Some((finding, kept)) = &mut current {
+            if !code {
+                places(line, &mut finding.places);
             }
-            lines.push(clean);
+            kept.push(line.clone());
         }
-        if fence {
-            fenced = !fenced;
-        }
+        after_blank = line.trim().is_empty();
     }
     finish(&mut found, current);
     found
+}
+
+/// A fenced code block's opening: its character, how many, and the column
+/// its fence starts at.
+struct Fence {
+    mark: char,
+    len: usize,
+    column: usize,
+}
+
+/// Which lines are code: a fenced block, its fences included. A block opens
+/// with three or more `` ` `` or `~` at a line's start or after a list
+/// item's marker, and closes with at least as many of the same character
+/// alone on a line, or before a line indented less than its fence (its list
+/// item ended). A finding's heading at a line's start ends it too: the
+/// guide puts none in code, and a block never closed would otherwise hide
+/// every finding after it.
+fn code_lines(lines: &[String]) -> Vec<bool> {
+    let mut code = vec![false; lines.len()];
+    let mut open: Option<Fence> = None;
+    for (i, line) in lines.iter().enumerate() {
+        if let Some(fence) = &open {
+            let blank = line.trim().is_empty();
+            let heading_here = line.starts_with("**Finding ") && heading(line).is_some();
+            let ended = (!blank && indent(line) < fence.column) || heading_here;
+            if !ended {
+                code[i] = true;
+                if closes(line, fence) {
+                    open = None;
+                }
+                continue;
+            }
+        }
+        open = opening(line);
+        code[i] = open.is_some();
+    }
+    code
+}
+
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start_matches(' ').len()
+}
+
+/// How many bytes a list item's marker takes at the start of `text`
+/// (`- `, `* `, `+ `, `1. `, `1) `), spaces after it included.
+fn marker(text: &str) -> Option<usize> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let width = match text.as_bytes() {
+        [b'-' | b'*' | b'+', b' ', ..] => 2,
+        bytes
+            if (1..=9).contains(&digits)
+                && matches!(bytes.get(digits..digits + 2), Some([b'.' | b')', b' '])) =>
+        {
+            digits + 2
+        }
+        _ => return None,
+    };
+    let rest = &text[width..];
+    Some(width + indent(rest))
+}
+
+fn opening(line: &str) -> Option<Fence> {
+    let mut column = indent(line);
+    let rest = &line[column..];
+    let rest = match marker(rest) {
+        Some(width) => {
+            column += width;
+            &rest[width..]
+        }
+        None => rest,
+    };
+    let mark = rest.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let len = rest.chars().take_while(|&c| c == mark).count();
+    // A backtick in the info string makes it inline code, not a fence.
+    let info = &rest[len..];
+    (len >= 3 && !(mark == '`' && info.contains('`'))).then_some(Fence { mark, len, column })
+}
+
+fn closes(line: &str, fence: &Fence) -> bool {
+    let rest = line.trim_start_matches(' ');
+    let len = rest.chars().take_while(|&c| c == fence.mark).count();
+    len >= fence.len && rest[len..].trim().is_empty()
+}
+
+/// A thematic break: `---`, `***` or `___`, spaces allowed.
+fn is_rule(line: &str) -> bool {
+    let marks: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    marks.len() >= 3
+        && (marks.bytes().all(|b| b == b'-')
+            || marks.bytes().all(|b| b == b'*')
+            || marks.bytes().all(|b| b == b'_'))
 }
 
 /// A finding's heading: `**Finding <n>, <severity>, …: <title>.**`.
@@ -146,12 +261,17 @@ fn places(line: &str, into: &mut Vec<Place>) {
 /// `path:line` or `path:first-last`: a relative path without spaces.
 fn place(span: &str) -> Option<Place> {
     let (path, lines) = span.rsplit_once(':')?;
-    let first = lines.split_once('-').map_or(lines, |(first, _)| first);
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    if !digits(first) || !lines.split('-').all(digits) || lines.split('-').count() > 2 {
+    let (first, last) = lines.split_once('-').unwrap_or((lines, lines));
+    let number = |s: &str| {
+        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse::<u32>().ok())
+            .flatten()
+            .filter(|&n| n > 0)
+    };
+    let (line, last) = (number(first)?, number(last)?);
+    if last < line {
         return None;
     }
-    let line: u32 = first.parse().ok().filter(|&n| n > 0)?;
     let relative = !path.is_empty()
         && !path.starts_with('/')
         && !path.contains(char::is_whitespace)
@@ -163,6 +283,7 @@ fn place(span: &str) -> Option<Place> {
     relative.then(|| Place {
         path: path.to_owned(),
         line,
+        last,
     })
 }
 
@@ -209,6 +330,7 @@ mod tests {
         let place = |path: &str, line| Place {
             path: path.into(),
             line,
+            last: line,
         };
         // Each once, in order; none from the fenced code.
         assert_eq!(
@@ -231,12 +353,15 @@ mod tests {
         let second = &found[1];
         assert_eq!((second.number, second.severity.as_str()), (2, "MEDIUM"));
         assert_eq!(second.title, "a second one");
-        // The heading's place first, a range's first line; nothing that
-        // climbs, is absolute or has a space.
-        assert_eq!(
-            second.places,
-            [place("src/lib.rs", 40), place("src/lib.rs", 41)]
-        );
+        // The heading's place first, then a range; nothing that climbs, is
+        // absolute or has a space.
+        let range = Place {
+            last: 44,
+            ..place("src/lib.rs", 41)
+        };
+        assert_eq!(second.places, [place("src/lib.rs", 40), range]);
+        assert_eq!(second.places[1].to_string(), "src/lib.rs:41-44");
+        assert_eq!(second.places[0].to_string(), "src/lib.rs:40");
         // The note after it isn't part of it.
         assert!(!second.text.contains("saturating hides"));
     }
@@ -266,6 +391,76 @@ mod tests {
         let text = &findings(&long)[0].text;
         assert_eq!(text.chars().count(), MAX_FINDING_CHARS + 1);
         assert!(text.ends_with('…'));
+    }
+
+    /// The titles of the findings in `text`, and the places each names.
+    fn read(text: &str) -> Vec<(String, Vec<String>)> {
+        findings(text)
+            .into_iter()
+            .map(|f| (f.title, f.places.iter().map(Place::to_string).collect()))
+            .collect()
+    }
+
+    #[test]
+    fn a_code_block_hides_no_finding_after_it() {
+        let second = "**Finding 2, LOW, x: second.**\n- see `b.rs:2`.";
+        let expected = |first: &[&str]| {
+            vec![
+                (
+                    "first".to_owned(),
+                    first.iter().map(|&p| p.to_owned()).collect(),
+                ),
+                ("second".to_owned(), vec!["b.rs:2".to_owned()]),
+            ]
+        };
+        // Opened on a bullet's line, and never closed: the bullet ends it.
+        let on_a_bullet = format!(
+            "**Finding 1, LOW, x: first.**\n- ```rust\n  `a.rs:1`\n- next (`a.rs:5`)\n\n{second}"
+        );
+        assert_eq!(read(&on_a_bullet), expected(&["a.rs:5"]));
+        // Never closed at all: the next heading ends it.
+        let unclosed = format!("**Finding 1, LOW, x: first.**\n```\n`a.rs:1`\n{second}");
+        assert_eq!(read(&unclosed), expected(&[]));
+        // A longer fence isn't closed by a shorter one inside it.
+        let nested = format!(
+            "**Finding 1, LOW, x: first.**\n- `a.rs:3`\n````\n```\n`a.rs:1`\n```\n````\n{second}"
+        );
+        assert_eq!(read(&nested), expected(&["a.rs:3"]));
+        // Nor by the other fence character.
+        let other = format!("**Finding 1, LOW, x: first.**\n```\n~~~\n`a.rs:1`\n```\n{second}");
+        assert_eq!(read(&other), expected(&[]));
+        let found = findings(&nested);
+        assert!(found[0].text.ends_with("```\n````"), "{:?}", found[0].text);
+        assert!(!found[0].text.contains("second"));
+        // Inline code with three backticks isn't a fence.
+        let inline = format!("**Finding 1, LOW, x: first.**\n```x``` `a.rs:4`\n{second}");
+        assert_eq!(read(&inline), expected(&["a.rs:4"]));
+    }
+
+    #[test]
+    fn a_finding_ends_where_the_review_goes_on() {
+        let text = "**Finding 1, LOW, x: first.**\n- **Fix:** this.\n\n  More on it (`a.rs:1`).\n\n\
+                    Overall the change is sound (`z.rs:9`).\n\n---\n";
+        let found = findings(text);
+        assert_eq!(found.len(), 1);
+        assert!(
+            found[0].text.ends_with("More on it (`a.rs:1`)."),
+            "{:?}",
+            found[0].text
+        );
+        assert_eq!(read(text)[0].1, ["a.rs:1"]);
+        // A rule ends it too, and tabs become spaces.
+        let found = findings("**Finding 1, LOW, x: y.**\n```\n\tindented\n```\n---\nafter");
+        assert_eq!(
+            found[0].text,
+            "**Finding 1, LOW, x: y.**\n```\n    indented\n```"
+        );
+    }
+
+    #[test]
+    fn a_range_keeps_both_ends() {
+        let text = "**Finding 1, LOW, x: y.**\n- `a.rs:90-130`, `a.rs:5-3`, `a.rs:0`, `a.rs:7-`";
+        assert_eq!(read(text)[0].1, ["a.rs:90-130"]);
     }
 
     #[test]
