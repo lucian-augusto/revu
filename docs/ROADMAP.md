@@ -124,7 +124,10 @@ Claude asks the owner first.
 
 ## Phase 5 — Polish (pick and choose)
 - [ ] reply to / resolve existing review threads
-- [ ] turn an AI finding into a draft inline comment
+- [x] turn an AI finding into a draft inline comment: `f` on the *Assistant* tab lists the findings of the
+      latest review, as the review guide lays them out; one of the lines a finding names (`path:line`), if
+      the diff shows it on the commit the assistant reviewed, gets a draft holding the whole finding, which
+      the reviewer edits and saves. Nothing is added to the text, and nothing is saved or sent on its own
 - [ ] syntax highlighting in diffs (`syntect`)
 - [ ] `$EDITOR` for long comments
 - [ ] persist drafts to disk (a new `DraftStore` port + file adapter)
