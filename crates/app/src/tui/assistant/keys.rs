@@ -220,6 +220,11 @@ pub fn on_key(app: &mut App, key: KeyEvent, armed: Option<Confirm>) -> Option<Ve
                 )));
             }
         }
+        KeyCode::Char('f') => {
+            if let Err(why) = super::findings::open(app) {
+                app.status = Some(Status::error(why));
+            }
+        }
         KeyCode::Char('j') | KeyCode::Down => tab.scroll_by(1),
         KeyCode::Char('k') | KeyCode::Up => tab.scroll_by(-1),
         KeyCode::PageDown | KeyCode::Char(' ') => tab.scroll_by(PAGE),

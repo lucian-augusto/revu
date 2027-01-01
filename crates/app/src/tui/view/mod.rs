@@ -38,6 +38,12 @@ pub fn draw(frame: &mut Frame, app: &App) {
         compose::draw(frame, body, app, window);
     }
     draw_status(frame, status, app);
+    if let Screen::PullRequest(screen) = &app.screen
+        && screen.tab == crate::tui::pull_request::PullRequestTab::Assistant
+        && let (Some(menu), Some(pr)) = (&screen.assistant.findings, &screen.pull_request)
+    {
+        crate::tui::assistant::findings::draw(frame, menu, pr);
+    }
     if let (Screen::Inbox, Some(menu)) = (&app.screen, app.inbox.sort_menu) {
         inbox::draw_sort_menu(frame, menu, app.inbox.sort);
     }
