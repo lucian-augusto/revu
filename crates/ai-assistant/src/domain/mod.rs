@@ -2,6 +2,7 @@ mod ask;
 mod checkout;
 mod context;
 mod error;
+mod findings;
 mod project;
 mod prompt;
 mod session;
@@ -15,6 +16,7 @@ pub use checkout::{
 };
 pub use context::{ContextFile, Discussion, Missing, Remark, ReviewContext, Thread, ThreadLine};
 pub use error::AssistError;
+pub use findings::{Finding, MAX_FINDING_CHARS, MAX_FINDINGS, MAX_PLACES, Place, findings};
 pub use project::{
     CopyLimits, CopyPlan, Left, LeftOut, MAX_LISTED_LEFT_OUT, MAX_PART_BYTES, PathProblem,
     ProjectCopy, ProjectFile, ProjectPath, commits, is_binary, manifest, plan,
