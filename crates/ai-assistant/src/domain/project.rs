@@ -184,8 +184,9 @@ pub enum Left {
     /// Instructions or settings an agent may load from the folders it
     /// reads: Claude Code's (`CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`,
     /// anything in a `.claude` folder) and Devin's (`AGENTS.md`,
-    /// `AGENTS.local.md`, `AGENT.md`, anything in a `.devin` folder). In
-    /// the copy they would be the PR author's instructions to the agent.
+    /// `AGENTS.local.md`, `AGENT.md`, `.windsurfrules`, anything in a
+    /// `.devin` or `.agents` folder). In the copy they would be the PR
+    /// author's instructions to the agent.
     AgentConfig,
 }
 
@@ -345,7 +346,9 @@ fn shared_folders(before: &str, path: &str) -> usize {
 
 /// Whether an agent may load what has this name, or is in a folder with
 /// it, as instructions or settings, in any case: Claude Code's, then
-/// Devin's, which runs the commands set in a `.devin` folder.
+/// Devin's. Its `.devin` and `.agents` come first, as no setting turns them
+/// off; the files are its standard rules. What it takes from other tools'
+/// folders, its adapter turns off.
 fn is_agent_config(name: &str) -> bool {
     [
         ".claude",
@@ -353,9 +356,11 @@ fn is_agent_config(name: &str) -> bool {
         "claude.local.md",
         ".mcp.json",
         ".devin",
+        ".agents",
         "agents.md",
         "agents.local.md",
         "agent.md",
+        ".windsurfrules",
     ]
     .contains(&fold(name).as_str())
 }
