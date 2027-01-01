@@ -516,6 +516,23 @@ mod tests {
     }
 
     #[test]
+    fn a_cap_with_no_session_to_continue_isnt_at_the_cap() {
+        let mut app = app();
+        ask(&mut app, Ask::FullReview).unwrap();
+        press(&mut app, KeyCode::Char('q'));
+        // It stopped before it said which session it ran in.
+        event(
+            &mut app,
+            1,
+            AgentEvent::Capped {
+                cap: Spend::dollars(1.0),
+                total: None,
+            },
+        );
+        assert_eq!(mark(&app, &id(1)), Some(Mark::Done));
+    }
+
+    #[test]
     fn a_question_on_the_status_bar_keeps_its_place() {
         let mut app = app();
         ask(&mut app, Ask::FullReview).unwrap();
