@@ -6,8 +6,6 @@
 //! checked against the lines that follow, line numbers are checked, and the
 //! number of lines is capped.
 
-use std::fmt;
-
 use revu_kernel::{DiffSide, LineAnchor};
 
 /// Most lines one patch may have, headers included; GitHub's web diff stops
@@ -69,19 +67,44 @@ impl DiffLine {
         }
     }
 
+    /// The line's number in the new file, or in the old one if it was
+    /// removed.
+    fn number(&self) -> u32 {
+        match self.kind {
+            LineKind::Context { new, .. } | LineKind::Added { new } => new,
+            LineKind::Removed { old } => old,
+        }
+    }
+
     /// Where a review comment on this line attaches: removed lines on the
     /// old side, everything else on the new side.
     pub fn anchor(&self, path: &str) -> LineAnchor {
-        let (line, side) = match self.kind {
-            LineKind::Removed { old } => (old, DiffSide::Left),
-            LineKind::Context { new, .. } | LineKind::Added { new } => (new, DiffSide::Right),
-        };
         LineAnchor {
             path: path.to_owned(),
-            line,
-            side,
+            line: self.number(),
+            side: match self.kind {
+                LineKind::Removed { .. } => DiffSide::Left,
+                LineKind::Context { .. } | LineKind::Added { .. } => DiffSide::Right,
+            },
         }
     }
+}
+
+/// Lines of one hunk as text, each after its number: in the new file, or in
+/// the old one for a removed line. For the AI assistant, which reads diffs
+/// as text and can't be left to count.
+pub fn numbered(lines: &[DiffLine]) -> impl Iterator<Item = String> {
+    // Of one width, so the code still lines up.
+    let highest = lines.iter().map(DiffLine::number).max();
+    let width = highest.unwrap_or_default().to_string().len();
+    lines.iter().map(move |line| {
+        let sign = match line.kind {
+            LineKind::Context { .. } => ' ',
+            LineKind::Added { .. } => '+',
+            LineKind::Removed { .. } => '-',
+        };
+        format!("{:>width$} {sign}{}", line.number(), line.text)
+    })
 }
 
 /// Why a patch could not be read. `line` counts from 1 in the patch text.
@@ -212,6 +235,31 @@ impl Patch {
         }
         Ok(Self { hunks })
     }
+
+    /// The patch as unified-diff text, its lines [`numbered`]. Without the
+    /// numbers, [`Patch::parse`] reads back the same patch.
+    pub fn numbered(&self) -> String {
+        let mut text = String::new();
+        for hunk in &self.hunks {
+            text.push_str(&format!(
+                "@@ -{},{} +{},{} @@",
+                hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines
+            ));
+            if !hunk.section.is_empty() {
+                text.push(' ');
+                text.push_str(&hunk.section);
+            }
+            text.push('\n');
+            for (line, row) in hunk.lines.iter().zip(numbered(&hunk.lines)) {
+                text.push_str(&row);
+                text.push('\n');
+                if line.no_newline_at_end {
+                    text.push_str("\\ No newline at end of file\n");
+                }
+            }
+        }
+        text
+    }
 }
 
 /// `@@ -12,9 +12,21 @@ impl Limiter {`. A missing count means 1.
@@ -247,37 +295,6 @@ fn parse_range(range: &str) -> Option<(u32, u32)> {
     // Lines count from 1; git writes a start of 0 only for an empty range
     // (the old side of a new file, the new side of a deleted one).
     (start > 0 || count == 0).then_some((start, count))
-}
-
-/// The patch as unified-diff text again, as GitHub sent it (line endings
-/// aside): what [`Patch::parse`] reads back to the same patch. For the AI
-/// assistant, which reads diffs as text.
-impl fmt::Display for Patch {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for hunk in &self.hunks {
-            write!(
-                f,
-                "@@ -{},{} +{},{} @@",
-                hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines
-            )?;
-            if !hunk.section.is_empty() {
-                write!(f, " {}", hunk.section)?;
-            }
-            writeln!(f)?;
-            for line in &hunk.lines {
-                let prefix = match line.kind {
-                    LineKind::Context { .. } => ' ',
-                    LineKind::Added { .. } => '+',
-                    LineKind::Removed { .. } => '-',
-                };
-                writeln!(f, "{prefix}{}", line.text)?;
-                if line.no_newline_at_end {
-                    writeln!(f, "\\ No newline at end of file")?;
-                }
-            }
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -514,17 +531,30 @@ mod tests {
     }
 
     #[test]
-    fn a_patch_written_out_reads_back_the_same() {
-        let text = "@@ -1,3 +1,4 @@ impl Limiter {\n context\n-old\n+new\n+added\n tail\n\
-                    @@ -0,0 +10,1 @@\n+only\n\\ No newline at end of file\n\
-                    @@ -20 +21 @@\n-a\n+b\n";
+    fn a_patch_is_written_out_with_each_lines_number() {
+        let text = "@@ -97,4 +98,4 @@ impl Limiter {\n context\n-old\n+new\n 7 more\n tail\n\
+                    @@ -0,0 +210,1 @@\n+only\n\\ No newline at end of file\n\
+                    @@ -300 +312 @@\n-a\n+b\n";
         let patch = Patch::parse(text).unwrap();
-        let written = patch.to_string();
-        assert_eq!(Patch::parse(&written).unwrap(), patch);
-        assert!(written.starts_with("@@ -1,3 +1,4 @@ impl Limiter {\n context\n-old\n"));
-        assert!(written.contains("+only\n\\ No newline at end of file\n"));
-        // A count left out is written out.
-        assert!(written.contains("@@ -20,1 +21,1 @@\n-a\n+b\n"));
-        assert_eq!(Patch::default().to_string(), "");
+        let written = patch.numbered();
+        // A removed line has its number in the old file, and one that
+        // starts with a number keeps it.
+        assert_eq!(
+            written,
+            "@@ -97,4 +98,4 @@ impl Limiter {\n 98  context\n 98 -old\n 99 +new\n100  7 more\n\
+             101  tail\n\
+             @@ -0,0 +210,1 @@\n210 +only\n\\ No newline at end of file\n\
+             @@ -300,1 +312,1 @@\n300 -a\n312 +b\n"
+        );
+        assert_eq!(Patch::default().numbered(), "");
+        // Without them it's the same patch.
+        let plain: String = written
+            .lines()
+            .map(|line| match line.trim_start().split_once(' ') {
+                Some((number, rest)) if number.parse::<u32>().is_ok() => format!("{rest}\n"),
+                _ => format!("{line}\n"),
+            })
+            .collect();
+        assert_eq!(Patch::parse(&plain).unwrap(), patch);
     }
 }

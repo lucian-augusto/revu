@@ -84,8 +84,8 @@ pub struct LineAsk {
 }
 
 impl LineAsk {
-    /// Each diff line as the diff shows it, sign first (`+`, `-` or a
-    /// space). Of `before` and `after`, only the [`LINES_AROUND`] nearest
+    /// Each diff line after its number, sign first (`+`, `-` or a space), as
+    /// in [`ContextFile::patch`](super::ContextFile::patch). Of `before` and `after`, only the [`LINES_AROUND`] nearest
     /// the line are kept; each line is cleaned, kept on one row, and cut
     /// at [`MAX_LINE_CHARS`].
     pub fn new(
