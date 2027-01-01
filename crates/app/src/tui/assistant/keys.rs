@@ -239,7 +239,7 @@ pub fn on_key(app: &mut App, key: KeyEvent, armed: Option<Confirm>) -> Option<Ve
 #[cfg(test)]
 mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use revu_ai_assistant::domain::{AgentEvent, Entry, SessionId};
+    use revu_ai_assistant::domain::{AgentEvent, Entry, SessionId, Spend};
 
     use super::*;
     use crate::tui::fixtures::{id, loaded, loaded_inbox_with, pr_screen, press};
@@ -304,8 +304,8 @@ mod tests {
             &mut app,
             1,
             AgentEvent::Capped {
-                cap_usd: 1.0,
-                total_usd: None,
+                cap: Spend::dollars(1.0),
+                total: None,
             },
         );
         app

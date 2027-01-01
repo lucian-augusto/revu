@@ -174,9 +174,9 @@ fn ended(app: &mut App, id: &PullRequestRef) {
         return;
     }
     app.status = Some(match conversation.session.transcript().last() {
-        Some(Entry::Capped { cap_usd, .. }) => Notice::info(format!(
-            "The assistant stopped at the ${cap_usd:.2} cap on {id}: its Assistant tab asks \
-             whether to go on."
+        Some(Entry::Capped { cap, .. }) => Notice::info(format!(
+            "The assistant stopped at the {cap} cap on {id}: its Assistant tab asks whether to \
+             go on."
         )),
         Some(Entry::Failed(_)) => Notice::error(format!(
             "The assistant's turn on {id} failed: its Assistant tab says why."
@@ -283,7 +283,7 @@ pub fn close(app: &mut App, id: &PullRequestRef) -> Vec<Effect> {
 #[cfg(test)]
 mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use revu_ai_assistant::domain::{Entry, Question, SessionId};
+    use revu_ai_assistant::domain::{Entry, Question, SessionId, Spend};
 
     use super::*;
     use crate::tui::fixtures::{id, loaded, loaded_inbox_with, open_pr, pr_screen, press};
@@ -367,7 +367,7 @@ mod tests {
             1,
             AgentEvent::Finished {
                 turns: None,
-                total_usd: None,
+                total: None,
             },
         );
         assert_eq!(working(&app), 0);
@@ -431,7 +431,7 @@ mod tests {
             turn,
             AgentEvent::Finished {
                 turns: None,
-                total_usd: None,
+                total: None,
             },
         );
     }
@@ -493,8 +493,8 @@ mod tests {
             &mut app,
             1,
             AgentEvent::Capped {
-                cap_usd: 1.0,
-                total_usd: None,
+                cap: Spend::dollars(1.0),
+                total: None,
             },
         );
         assert_eq!(mark(&app, &id(1)), Some(Mark::AtTheCap));
