@@ -1,5 +1,5 @@
 //! `f` on the *Assistant* tab: the findings of the assistant's latest
-//! answer, to turn one into a draft comment on a line it names.
+//! review, to turn one into a draft comment on a line it names.
 //!
 //! The finding's whole text fills the draft window, where the reviewer
 //! edits it; nothing is saved before `Ctrl+S` there, and nothing is sent
@@ -12,9 +12,9 @@ use ratatui::Frame;
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
-use revu_ai_assistant::domain::{Entry, Finding, Place, findings};
+use revu_ai_assistant::domain::{Entry, Finding, MAX_FINDINGS, Place, findings};
 use revu_kernel::LineAnchor;
-use revu_pull_requests::domain::{FileDiff, PullRequest};
+use revu_pull_requests::domain::{FileDiff, FileStatus, PullRequest};
 
 use super::Conversation;
 use crate::tui::app::{App, Screen, Status};
@@ -50,20 +50,38 @@ impl FindingsMenu {
     }
 }
 
-/// The findings of the latest answer that has any, since the assistant
-/// last saw the pull request.
+/// The findings since the assistant last saw a new head: those of the
+/// latest full review that found any, then those of the answers after it.
+/// A finding repeated later (the same number and problem) keeps its place
+/// in the list and takes its latest words. Without such a review, the
+/// answers' findings, oldest first.
 fn latest(conversation: &Conversation) -> Vec<Finding> {
     let transcript = conversation.session.transcript();
-    transcript
-        .get(conversation.seen_from..)
-        .unwrap_or_default()
-        .iter()
-        .rev()
-        .find_map(|entry| match entry {
-            Entry::Agent(text) => Some(findings(text)).filter(|found| !found.is_empty()),
-            _ => None,
-        })
-        .unwrap_or_default()
+    let mut answers: Vec<(bool, Vec<Finding>)> = Vec::new();
+    let mut review = false;
+    for (at, entry) in transcript.iter().enumerate().skip(conversation.seen_from) {
+        match entry {
+            Entry::You(_) => review = conversation.reviews.contains(&at),
+            Entry::Agent(text) => {
+                let found = findings(text);
+                if !found.is_empty() {
+                    answers.push((review, found));
+                }
+            }
+            _ => {}
+        }
+    }
+    let from = answers.iter().rposition(|(review, _)| *review).unwrap_or(0);
+    let mut list: Vec<Finding> = Vec::new();
+    for finding in answers.into_iter().skip(from).flat_map(|(_, found)| found) {
+        let same = |f: &Finding| f.number == finding.number && f.title == finding.title;
+        match list.iter().position(same) {
+            Some(at) => list[at] = finding,
+            None if list.len() < MAX_FINDINGS => list.push(finding),
+            None => {}
+        }
+    }
+    list
 }
 
 /// `f`: open the list. `Err` says why there's none, for the status bar.
@@ -71,6 +89,9 @@ pub fn open(app: &mut App) -> Result<(), String> {
     let Screen::PullRequest(screen) = &mut app.screen else {
         return Ok(());
     };
+    if screen.pull_request.is_none() {
+        return Err("Wait for the pull request to load.".into());
+    }
     let found = app
         .conversations
         .get(&screen.id)
@@ -89,22 +110,40 @@ pub fn open(app: &mut App) -> Result<(), String> {
     Ok(())
 }
 
-/// Where a comment on `place` attaches, if the diff shows that line of the
-/// new file; why not otherwise.
+/// Where a comment on `place` attaches: its first line the diff shows, of
+/// the new file (of the old one in a deleted file); why none otherwise.
 pub fn on_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, &'static str> {
-    let Some(file) = pull_request.files.iter().find(|f| f.path == place.path) else {
+    let named = |path: &str| pull_request.files.iter().find(|f| f.path == path);
+    // The agent reads the project's copy under `project/`, and may name its
+    // files that way.
+    let Some(file) =
+        named(&place.path).or_else(|| place.path.strip_prefix("project/").and_then(named))
+    else {
         return Err("not a file this pull request changes");
     };
     let FileDiff::Parsed(patch) = &file.diff else {
         return Err("its diff isn't shown here");
     };
-    patch
-        .hunks
-        .iter()
-        .flat_map(|hunk| &hunk.lines)
-        .find(|line| line.new_line() == Some(place.line))
-        .map(|line| line.anchor(&file.path))
-        .ok_or("not on the diff: GitHub takes comments only on the lines it shows")
+    let lines = || patch.hunks.iter().flat_map(|hunk| &hunk.lines);
+    let named = |n: Option<u32>| n.is_some_and(|n| (place.line..=place.last).contains(&n));
+    let removed = |line: &&revu_pull_requests::domain::DiffLine| {
+        line.new_line().is_none() && named(line.old_line())
+    };
+    if let Some(line) = lines().find(|line| named(line.new_line())) {
+        return Ok(line.anchor(&file.path));
+    }
+    if file.status == FileStatus::Removed
+        && let Some(line) = lines().find(removed)
+    {
+        return Ok(line.anchor(&file.path));
+    }
+    if lines().any(|line| removed(&line)) {
+        return Err(
+            "the diff shows it only as a removed line, and only lines of the new file can be \
+             picked: c on the Files tab comments on a removed line",
+        );
+    }
+    Err("not on the diff: GitHub takes comments only on the lines it shows")
 }
 
 /// A key while the list is open.
@@ -157,7 +196,7 @@ fn pick(app: &mut App) -> Result<(), String> {
             return Ok(());
         }
     };
-    let shown = plain_start(&format!("{}:{}", place.path, place.line), 200);
+    let shown = plain_start(&place.to_string(), 200);
     let anchor = on_diff(pull_request, place).map_err(|why| format!("{shown}: {why}."))?;
     let head = &pull_request.details.head_sha;
     let seen = app
@@ -229,7 +268,7 @@ pub fn draw(frame: &mut Frame, menu: &FindingsMenu, pull_request: &PullRequest) 
                 .places
                 .iter()
                 .map(|place| {
-                    let shown = format!(" {}:{} ", place.path, place.line);
+                    let shown = format!(" {place} ");
                     match on_diff(pull_request, place) {
                         Ok(_) => Line::from(plain_start(&shown, columns)),
                         Err(why) => {
@@ -313,7 +352,7 @@ mod tests {
             AgentEvent::Text(text.into()),
             AgentEvent::Finished {
                 turns: Some(1),
-                total_usd: Some(0.01),
+                total: Some(revu_ai_assistant::domain::Spend::dollars(0.01)),
             },
         ] {
             update(
@@ -503,49 +542,153 @@ mod tests {
         assert!(status(&app).starts_with("src/limits.rs:42 has your draft already"));
     }
 
-    #[test]
-    fn the_latest_answer_with_findings_is_listed() {
-        let mut app = reviewed(ANSWER);
-        let question = revu_ai_assistant::domain::Question::parse("and?").unwrap();
-        let Effect::Ask { turn, .. } = ask(&mut app, Ask::Question(question)).unwrap() else {
+    /// A turn asking `ask`, whose answer is `text`; `finish` ends it.
+    fn turn(app: &mut App, ask_for: Ask, text: &str, finish: bool) {
+        let Effect::Ask { turn, .. } = ask(app, ask_for).unwrap() else {
             panic!("not a turn");
         };
-        update(
+        let mut events = vec![AgentEvent::Text(text.into())];
+        if finish {
+            events.push(AgentEvent::Finished {
+                turns: Some(1),
+                total: None,
+            });
+        }
+        for event in events {
+            update(
+                app,
+                Msg::Assistant {
+                    id: id(42),
+                    turn,
+                    event,
+                },
+            );
+        }
+    }
+
+    fn titles(app: &mut App) -> Vec<String> {
+        press(app, KeyCode::Char('f'));
+        let menu = pr_screen(app).assistant.findings.take();
+        menu.map_or(Vec::new(), |m| {
+            m.findings.into_iter().map(|f| f.title).collect()
+        })
+    }
+
+    const REVIEWS: [&str; 4] = [
+        "`more` runs twice",
+        "off the diff",
+        "names no line",
+        "one line, on the diff",
+    ];
+
+    #[test]
+    fn a_follow_up_adds_to_the_review_and_a_repeated_finding_takes_its_new_words() {
+        let mut app = reviewed(ANSWER);
+        let question = revu_ai_assistant::domain::Question::parse("and?").unwrap();
+        turn(
             &mut app,
-            Msg::Assistant {
-                id: id(42),
-                turn,
-                event: AgentEvent::Text("**Finding 1, HIGH, here: a later one.**".into()),
-            },
+            Ask::Question(question),
+            "**Finding 2, MEDIUM, depends on callers: off the diff.**\n- more words.\n\n\
+             **Finding 1, HIGH, here: a later one.**",
+            true,
         );
+        let mut expected = REVIEWS.map(str::to_owned).to_vec();
+        expected.push("a later one".into());
+        assert_eq!(titles(&mut app), expected);
         press(&mut app, KeyCode::Char('f'));
         let menu = pr_screen(&mut app).assistant.findings.clone().unwrap();
-        let titles: Vec<_> = menu.findings.iter().map(|f| f.title.as_str()).collect();
-        assert_eq!(titles, ["a later one"]);
+        assert!(menu.findings[1].text.ends_with("- more words."));
     }
 
     #[test]
-    fn only_findings_since_the_assistant_last_saw_the_pull_request_are_listed() {
-        let mut app = reviewed("No findings here.");
+    fn a_review_on_the_same_head_that_found_nothing_keeps_the_last_findings() {
+        // Stopped before it found anything.
+        let mut app = reviewed(ANSWER);
+        turn(&mut app, Ask::FullReview, "Reading…", false);
+        assert_eq!(titles(&mut app), REVIEWS);
+        // Found something: its findings replace the last review's.
+        let mut app = reviewed(ANSWER);
+        turn(
+            &mut app,
+            Ask::FullReview,
+            "**Finding 1, LOW, here: only this.**",
+            true,
+        );
+        assert_eq!(titles(&mut app), ["only this"]);
+    }
+
+    #[test]
+    fn the_list_waits_for_the_pull_request() {
+        // Reopened: the conversation is kept, the pull request loads again.
+        let mut app = reviewed(ANSWER);
+        press(&mut app, KeyCode::Esc);
+        assert!(matches!(app.screen, Screen::Inbox));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('3'));
+        assert!(pr_screen(&mut app).pull_request.is_none());
         press(&mut app, KeyCode::Char('f'));
         assert!(pr_screen(&mut app).assistant.findings.is_none());
+        assert_eq!(status(&app), "Wait for the pull request to load.");
+    }
+
+    #[test]
+    fn findings_from_before_a_new_head_are_not_listed() {
+        let mut app = reviewed("No findings here.");
+        assert_eq!(titles(&mut app), Vec::<String>::new());
         assert!(status(&app).starts_with("No findings yet"));
 
-        // A review's findings, then a new review that found none: the old
-        // ones are about lines that may have moved.
         let mut app = reviewed(ANSWER);
-        let Effect::Ask { turn, .. } = ask(&mut app, Ask::FullReview).unwrap() else {
-            panic!("not a turn");
+        pr_screen(&mut app)
+            .pull_request
+            .as_mut()
+            .unwrap()
+            .details
+            .head_sha = CommitSha::new("3333333333333333333333333333333333333333").unwrap();
+        turn(&mut app, Ask::FullReview, "All fine now.", true);
+        assert_eq!(titles(&mut app), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_place_is_matched_on_the_diff_by_its_range_its_copy_and_a_deleted_file() {
+        let mut pr = crate::tui::fixtures::with_files(42);
+        pr.files.push(crate::tui::fixtures::file(
+            "gone.rs",
+            revu_pull_requests::domain::FileStatus::Removed,
+            crate::tui::fixtures::parsed("@@ -1,2 +0,0 @@\n-a\n-b"),
+        ));
+        let at = |path: &str, line, last| {
+            on_diff(
+                &pr,
+                &Place {
+                    path: path.into(),
+                    line,
+                    last,
+                },
+            )
         };
-        update(
-            &mut app,
-            Msg::Assistant {
-                id: id(42),
-                turn,
-                event: AgentEvent::Text("All fine now.".into()),
-            },
+        // A range from above the hunk: its first line the diff shows.
+        assert_eq!(at("src/limits.rs", 5, 13), Ok(anchor(12)));
+        assert!(at("src/limits.rs", 5, 11).is_err());
+        // As the agent's copy names it.
+        assert_eq!(at("project/src/limits.rs", 13, 13), Ok(anchor(13)));
+        assert!(at("project/gone.rs/x", 1, 1).is_err());
+        // A deleted file's lines are the old ones.
+        let old = LineAnchor {
+            path: "gone.rs".into(),
+            line: 2,
+            side: DiffSide::Left,
+        };
+        assert_eq!(at("gone.rs", 2, 2), Ok(old));
+        // Elsewhere a removed line isn't taken, and that's what it says.
+        let why = at("src/limits.rs", 40, 40).unwrap_err();
+        assert!(
+            why.starts_with("the diff shows it only as a removed line"),
+            "{why}"
         );
-        press(&mut app, KeyCode::Char('f'));
-        assert!(pr_screen(&mut app).assistant.findings.is_none());
+        assert!(
+            at("src/limits.rs", 60, 60)
+                .unwrap_err()
+                .starts_with("not on the diff")
+        );
     }
 }

@@ -31,9 +31,11 @@ pub struct Conversation {
     /// The head commit the assistant last saw: a later one means the pull
     /// request changed since.
     pub seen_head: Option<CommitSha>,
-    /// Where in the transcript the turn that brought `seen_head` began
-    /// answering: findings from before it may be about older lines.
+    /// Where in the transcript the first turn on `seen_head` begins:
+    /// findings from before it may be about lines that moved since.
     pub seen_from: usize,
+    /// Where in the transcript each full review begins.
+    pub reviews: Vec<usize>,
     /// The last turn stopped at the cap, and the reviewer hasn't said yet
     /// whether it goes on: Enter continues it, Esc leaves it there.
     pub offer_continue: bool,
@@ -212,8 +214,16 @@ pub fn ask(app: &mut App, ask: Ask) -> Result<Effect, String> {
     conversation.offer_continue = false;
     // A first turn and a full review bring the pull request as it is now.
     if resume.is_none() || ask == Ask::FullReview {
-        conversation.seen_head = Some(pull_request.details.head_sha.clone());
-        conversation.seen_from = conversation.session.transcript().len();
+        let head = &pull_request.details.head_sha;
+        // The turn's own words are the transcript's last entry now.
+        let at = conversation.session.transcript().len() - 1;
+        if conversation.seen_head.as_ref() != Some(head) {
+            conversation.seen_from = at;
+            conversation.seen_head = Some(head.clone());
+        }
+        if ask == Ask::FullReview {
+            conversation.reviews.push(at);
+        }
     }
     Ok(Effect::Ask {
         id,
