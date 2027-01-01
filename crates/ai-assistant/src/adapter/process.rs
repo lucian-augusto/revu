@@ -182,6 +182,8 @@ impl Program {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
         command
     }
 
@@ -289,7 +291,8 @@ impl Program {
     /// Follow a running program while `read` reads its output, until that
     /// says how the turn ended (`None`: the output did, without saying).
     /// The time limit and cancelling cover the whole turn, waits included;
-    /// the process is killed however it ends.
+    /// the process is killed however it ends, and what it started with it
+    /// (not on Windows).
     pub async fn follow(
         &self,
         mut child: Child,
@@ -297,6 +300,8 @@ impl Program {
         tx: &mpsc::Sender<AgentEvent>,
         read: impl Future<Output = Option<Stop>>,
     ) -> Stop {
+        #[cfg(unix)]
+        let _group = Group::of(&child);
         let deadline = Instant::now() + time;
         let stop = tokio::select! {
             stop = self.watch(&mut child, read) => stop,
@@ -348,6 +353,28 @@ impl Program {
                 ))
             }
         }
+    }
+}
+
+/// A program and what it started, killed when dropped: a helper of its own
+/// would go on without it. Each program leads a process group of its own,
+/// which what it starts is in too, unless it leaves on purpose.
+#[cfg(unix)]
+struct Group(rustix::process::Pid);
+
+#[cfg(unix)]
+impl Group {
+    fn of(program: &Child) -> Option<Self> {
+        let id = i32::try_from(program.id()?).ok()?;
+        rustix::process::Pid::from_raw(id).map(Self)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Group {
+    fn drop(&mut self) {
+        // An error means nothing is left in it.
+        let _ = rustix::process::kill_process_group(self.0, rustix::process::Signal::KILL);
     }
 }
 
@@ -439,5 +466,70 @@ mod tests {
         let kept = tail(text.as_bytes()).await;
         assert_eq!(kept.len(), STDERR_TAIL_BYTES);
         assert!(kept.ends_with("END"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_a_program_started_goes_with_it() {
+        use crate::adapter::fake::{PATIENCE, SHORT, Script};
+
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Ends {
+            Finished,
+            StoppedByRevu,
+            WithoutAResult,
+            OutOfTime,
+            Cancelled,
+        }
+        for how in [
+            Ends::Finished,
+            Ends::StoppedByRevu,
+            Ends::WithoutAResult,
+            Ends::OutOfTime,
+            Ends::Cancelled,
+        ] {
+            // A helper of its own, which would go on for 30 seconds.
+            let script = Script::new("agent", |log| {
+                let then = match how {
+                    Ends::Finished | Ends::WithoutAResult => "exit 0",
+                    _ => "exec sleep 30",
+                };
+                format!(
+                    "#!/bin/sh\nsleep 30 >/dev/null 2>&1 &\necho $! > {}/helper\necho ready\n{then}\n",
+                    log.display()
+                )
+            });
+            let program = Program::new(&script.program, &[], &[]);
+            let env = only(&program.parent_env, &["PATH"]);
+            let mut command = program.command(script.dir.path(), &env);
+            let (child, _stdin, stdout) = program.start(&mut command).unwrap();
+            let (tx, rx) = mpsc::channel(1);
+            let read = async {
+                let ready = next_line(&mut BufReader::new(stdout)).await.unwrap();
+                assert_eq!(ready, Some(b"ready".to_vec()), "its helper runs");
+                let end = AgentEvent::Failed(String::new());
+                match how {
+                    Ends::Finished => Some(Stop::Finished(end)),
+                    Ends::StoppedByRevu => Some(Stop::Ended(end)),
+                    Ends::WithoutAResult => None,
+                    Ends::OutOfTime => std::future::pending().await,
+                    Ends::Cancelled => {
+                        drop(rx);
+                        std::future::pending().await
+                    }
+                }
+            };
+            let time = if how == Ends::OutOfTime {
+                SHORT
+            } else {
+                PATIENCE
+            };
+            program.follow(child, time, &tx, read).await;
+            let deadline = Instant::now() + PATIENCE;
+            while !script.is_gone_as("helper") {
+                assert!(Instant::now() < deadline, "{how:?}: its helper still runs");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
     }
 }

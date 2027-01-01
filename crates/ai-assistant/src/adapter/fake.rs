@@ -57,7 +57,12 @@ impl Script {
 
     /// Whether the program's process, logged as `pid`, is gone.
     pub fn is_gone(&self) -> bool {
-        let pid = self.log("pid");
+        self.is_gone_as("pid")
+    }
+
+    /// Whether the process logged as `name` is gone.
+    pub fn is_gone_as(&self, name: &str) -> bool {
+        let pid = self.log(name);
         let pid = pid.trim();
         !pid.is_empty()
             && !Command::new("kill")
