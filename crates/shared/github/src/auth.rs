@@ -178,16 +178,32 @@ mod tests {
     async fn a_hanging_cli_times_out() {
         // A private, uniquely named directory, removed even if the test fails.
         let dir = tempfile::tempdir().unwrap();
+        // Written here, but put in place by `cp`, so this process never has
+        // the program open for writing. Otherwise a child that another test
+        // forks while it is open holds a copy until that child execs, and
+        // running the program then fails with "Text file busy" (ETXTBSY).
+        let written = dir.path().join("gh.sh");
         let script = dir.path().join("gh");
-        std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::write(&written, "#!/bin/sh\nsleep 30\n").unwrap();
+        let copied = std::process::Command::new("cp")
+            .arg(&written)
+            .arg(&script)
+            .status()
+            .unwrap();
+        assert!(copied.success());
         let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
         std::fs::set_permissions(&script, executable).unwrap();
 
-        let source = GhCliTokenSource::new(script.to_str().unwrap())
-            .with_timeout(Duration::from_millis(200));
+        let limit = Duration::from_millis(200);
+        let source = GhCliTokenSource::new(script.to_str().unwrap()).with_timeout(limit);
         let started = std::time::Instant::now();
         assert!(source.token().await.is_none());
-        assert!(started.elapsed() < Duration::from_secs(5));
+        // It waited for the limit, so the fake ran: a `gh` that failed to
+        // start gives no token either, at once. The upper bound leaves a
+        // loaded machine room, well under the fake's 30 s.
+        let took = started.elapsed();
+        assert!(took >= limit, "{took:?}: did the fake start?");
+        assert!(took < Duration::from_secs(10), "{took:?}");
     }
 
     #[tokio::test]
