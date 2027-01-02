@@ -161,14 +161,21 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
     let sort = app.inbox.sort;
     // Inside the frame, past the selected row's bar.
     let width = area.width.saturating_sub(3);
-    let columns = columns(width, assistant, sort.column, tab);
+    let columns = columns(width, assistant, sort.column, tab, needle.as_ref());
+    let name_width = columns
+        .iter()
+        .find_map(|&(column, width)| match (column, width) {
+            (Column::Name, Constraint::Length(width)) => Some(width),
+            _ => None,
+        })
+        .unwrap_or(0);
     // The selected row's style is its own, not the table's highlight: the
     // table paints that over the cells, which would hide what a search
     // marked there.
     let rows = tab.shown().enumerate().map(|(i, pr)| {
         let cells = columns
             .iter()
-            .map(|&(column, _)| cell(app, pr, column, now, needle.as_ref()));
+            .map(|&(column, _)| cell(app, pr, (column, name_width), now, needle.as_ref()));
         let row = Row::new(cells);
         if i == tab.selected {
             row.style(Style::new().bg(Color::DarkGray).bold())
@@ -314,19 +321,23 @@ const GIVE_WAY: [Column; 5] = [
 /// The title's room before a column gives way to it; past that, the title
 /// takes what's left and is cut.
 const TITLE_ROOM: u16 = 24;
+/// The least the title keeps, once every column that can has given way: the
+/// sorted column, then the name's middle, go before it.
+const TITLE_FLOOR: u16 = 8;
 const COLUMN_SPACING: u16 = 2;
-/// The most the name and author columns take; longer ones are cut.
-const NAME_MAX: usize = 28;
+/// The most the author column takes; longer ones are cut.
 const AUTHOR_MAX: usize = 16;
 
 /// The columns that fit `width`, each with its width: the name and author
 /// as wide as the longest shown (and their header), the title what's left.
-/// The column sorted by never gives way, so the order stays explained.
+/// The column sorted by, and the author while the search matches one, stay
+/// until only the title's floor is left.
 fn columns(
     width: u16,
     assistant: bool,
     sort: SortColumn,
     tab: &InboxTab,
+    needle: Option<&Needle>,
 ) -> Vec<(Column, Constraint)> {
     let header = |column: Column| {
         let label = column.sort().map_or(2, |by| by.label().width());
@@ -337,16 +348,28 @@ fn columns(
             label
         }
     };
-    let widest = |column: Column, max: usize, of: &dyn Fn(&PullRequestSummary) -> usize| {
+    let widest = |of: &dyn Fn(&PullRequestSummary) -> usize| {
         let longest = tab.shown().map(of).max().unwrap_or(0);
-        u16::try_from(longest.max(header(column)).min(max)).unwrap_or(u16::MAX)
+        u16::try_from(longest).unwrap_or(u16::MAX)
     };
-    let name = widest(Column::Name, NAME_MAX, &|pr| pr.id.to_string().width());
-    let author = widest(Column::Author, AUTHOR_MAX, &|pr| plain(&pr.author).width());
-    let width_of = |column: Column| match column {
-        Column::Name => name,
+    let to_u16 = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
+    let whole_name = widest(&|pr| pr.id.to_string().width()).max(to_u16(header(Column::Name)));
+    // "…#number": the name is never cut shorter.
+    let least_name = widest(&|pr| format!("#{}", pr.id.number()).width() + 1);
+    let author = widest(&|pr| plain(&pr.author).width())
+        .max(to_u16(header(Column::Author)))
+        .min(to_u16(AUTHOR_MAX));
+    let matches_author = needle.is_some_and(|needle| {
+        tab.shown()
+            .any(|pr| !needle.find_in(&plain(&pr.author)).is_empty())
+    });
+    let wanted = |column: Column| {
+        column.sort() == Some(sort) || (column == Column::Author && matches_author)
+    };
+    let width_of = |column: Column, title: u16| match column {
+        Column::Name => whole_name,
         Column::Assistant => 2,
-        Column::Title => TITLE_ROOM,
+        Column::Title => title,
         Column::Author => author,
         Column::Changes => 13,
         Column::Ci => 9,
@@ -366,39 +389,77 @@ fn columns(
     if !assistant {
         shown.retain(|&column| column != Column::Assistant);
     }
-    let needs = |shown: &[Column]| {
-        let spacing = COLUMN_SPACING * u16::try_from(shown.len().saturating_sub(1)).unwrap_or(0);
-        shown.iter().map(|&column| width_of(column)).sum::<u16>() + spacing
+    let spacing = |shown: &[Column]| {
+        COLUMN_SPACING * u16::try_from(shown.len().saturating_sub(1)).unwrap_or(0)
     };
-    for column in GIVE_WAY {
-        if needs(&shown) <= width {
-            break;
+    let needs = |shown: &[Column], title: u16| {
+        shown
+            .iter()
+            .map(|&column| width_of(column, title))
+            .sum::<u16>()
+            + spacing(shown)
+    };
+    // Those that can give way, then those wanted, until the title has its
+    // room, then its floor.
+    for (column, title) in GIVE_WAY
+        .iter()
+        .filter(|&&column| !wanted(column))
+        .map(|&column| (column, TITLE_ROOM))
+        .chain(
+            GIVE_WAY
+                .iter()
+                .filter(|&&column| wanted(column))
+                .map(|&column| (column, TITLE_FLOOR)),
+        )
+    {
+        if needs(&shown, title) <= width {
+            continue;
         }
-        if column.sort() != Some(sort) {
-            shown.retain(|&c| c != column);
-        }
+        shown.retain(|&c| c != column);
     }
+    // Then the name's middle, for the title's floor.
+    let others = needs(&shown, TITLE_FLOOR) - whole_name;
+    let name = width
+        .saturating_sub(others)
+        .clamp(least_name.min(whole_name), whole_name);
     shown
         .into_iter()
         .map(|column| {
             let constraint = match column {
                 Column::Title => Constraint::Fill(1),
-                other => Constraint::Length(width_of(other)),
+                Column::Name => Constraint::Length(name),
+                other => Constraint::Length(width_of(other, 0)),
             };
             (column, constraint)
         })
         .collect()
 }
 
+/// A pull request's name in `width` columns: whole if it fits, else its
+/// start and its number, the middle left out.
+fn shortened(name: &str, width: usize) -> String {
+    if name.width() <= width {
+        return name.to_owned();
+    }
+    let number = name.rfind('#').map_or("", |at| &name[at..]);
+    // Names are ASCII, checked when parsed: a byte is a column.
+    let start = width.saturating_sub(number.len() + 1);
+    format!("{}…{number}", &name[..start.min(name.len())])
+}
+
+/// One column of a row; the name in `name_width` columns.
 fn cell(
     app: &App,
     pr: &PullRequestSummary,
-    column: Column,
+    (column, name_width): (Column, u16),
     now: Timestamp,
     needle: Option<&Needle>,
 ) -> Cell<'static> {
     match column {
-        Column::Name => Cell::from(marked(pr.id.to_string(), needle, Style::new().fg(ACCENT))),
+        Column::Name => {
+            let name = shortened(&pr.id.to_string(), usize::from(name_width));
+            Cell::from(marked(name, needle, Style::new().fg(ACCENT)))
+        }
         Column::Assistant => assistant_cell(app, &pr.id),
         Column::Title if pr.is_draft => {
             let mut line = marked(plain(&pr.title), needle, Style::new().dark_gray());
@@ -1465,6 +1526,165 @@ mod tests {
             let title = row.find("PR 1").unwrap();
             let name = row.find("acme/api#1").unwrap();
             assert!(title - name <= "Pull request ▲".len() + 2, "{row}");
+        }
+
+        /// How wide the title column is: from its label to the next one's,
+        /// or to the frame's end.
+        fn title_room(header: &str) -> usize {
+            let chars: Vec<char> = header.chars().collect();
+            let text: String = chars.iter().collect();
+            let start = text[..text.find(" Title").unwrap() + 1].chars().count();
+            let next = GIVE_WAY
+                .iter()
+                .filter_map(|label| text.find(&format!("  {label}")))
+                .map(|at| text[..at].chars().count())
+                .filter(|&at| at > start)
+                .min()
+                // The frame's right border.
+                .unwrap_or(chars.len() - 1);
+            next - start
+        }
+
+        const SORTS: [SortColumn; 7] = [
+            SortColumn::PullRequest,
+            SortColumn::Title,
+            SortColumn::Author,
+            SortColumn::Changes,
+            SortColumn::Ci,
+            SortColumn::Review,
+            SortColumn::Age,
+        ];
+
+        #[test]
+        fn a_long_name_keeps_its_number_and_the_title_keeps_a_little_room() {
+            let names = [
+                ("acme-corp/payments-api", 12345),
+                ("kubernetes-sigs/cluster-api-provider-aws", 5123),
+            ];
+            for (repo, number) in names {
+                let mut pr = summary(1);
+                pr.id = PullRequestRef::new(repo.parse().unwrap(), number).unwrap();
+                let whole = pr.id.to_string();
+                let tail = format!("#{number}");
+                for assistant in [false, true] {
+                    let mut app = list(vec![pr.clone()], assistant);
+                    for sort in SORTS {
+                        sorted_by(&mut app, sort);
+                        // A sample, drawn: the test below checks every width.
+                        for width in (24..=110u16).step_by(9).chain([25, 160]) {
+                            let screen = lines(&app, width);
+                            let row = screen.iter().find(|l| l.contains('▌')).unwrap();
+                            let at = format!("{repo} {assistant} {sort:?} {width}");
+                            // The name keeps its start and its number.
+                            let name = row
+                                .split_whitespace()
+                                .next()
+                                .unwrap()
+                                .trim_start_matches('│');
+                            let name = name.trim_start_matches('▌');
+                            assert!(name.ends_with(&tail), "{at}: {row}");
+                            assert!(name == whole || name.contains('…'), "{at}: {row}");
+                            // What's left of its start, if any.
+                            let start = name.split('…').next().unwrap();
+                            assert!(whole.starts_with(start), "{at}: {row}");
+                            let header = screen.iter().find(|l| l.contains(" Title")).unwrap();
+                            let room = title_room(header);
+                            assert!(room >= 8, "{at}: {room}: {header}");
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn every_width_fits_the_name_s_number_and_the_title_s_floor() {
+            use super::super::{COLUMN_SPACING, Column, TITLE_FLOOR, columns as pick, shortened};
+            use ratatui::layout::Constraint;
+
+            let names = [
+                ("acme/api", 1),
+                ("acme-corp/payments-api", 12345),
+                ("kubernetes-sigs/cluster-api-provider-aws", 5123),
+            ];
+            for (repo, number) in names {
+                let mut pr = summary(1);
+                pr.id = PullRequestRef::new(repo.parse().unwrap(), number).unwrap();
+                let whole = pr.id.to_string();
+                let tail = format!("#{number}");
+                let app = list(vec![pr], false);
+                let tab = app.inbox.active();
+                for assistant in [false, true] {
+                    for sort in SORTS {
+                        // The room inside the frame, as the list has it:
+                        // from the least a name takes, "…#12345".
+                        for room in 7..=157u16 {
+                            let at = format!("{repo} {assistant} {sort:?} {room}");
+                            let columns = pick(room, assistant, sort, tab, None);
+                            let mut name = None;
+                            let mut fixed = 0;
+                            for &(column, width) in &columns {
+                                match (column, width) {
+                                    (Column::Title, Constraint::Fill(_)) => {}
+                                    (Column::Name, Constraint::Length(w)) => {
+                                        name = Some(w);
+                                        fixed += w;
+                                    }
+                                    (_, Constraint::Length(w)) => fixed += w,
+                                    other => panic!("{at}: {other:?}"),
+                                }
+                            }
+                            let gaps = COLUMN_SPACING * (columns.len() as u16 - 1);
+                            // The title's floor from 24 columns on screen.
+                            if room >= 21 {
+                                assert!(fixed + gaps + TITLE_FLOOR <= room, "{at}: {columns:?}");
+                            }
+                            let width = usize::from(name.unwrap());
+                            let name = shortened(&whole, width);
+                            assert!(name.ends_with(&tail), "{at}: {name}");
+                            assert!(name.chars().count() <= width, "{at}: {name} in {width}");
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn a_long_name_fits_whole_when_there_is_room() {
+            let mut pr = summary(1);
+            pr.id = PullRequestRef::new(
+                "kubernetes-sigs/cluster-api-provider-aws".parse().unwrap(),
+                5123,
+            )
+            .unwrap();
+            let app = list(vec![pr], false);
+            let row = first_row(&app, 160);
+            assert!(
+                row.contains("kubernetes-sigs/cluster-api-provider-aws#5123"),
+                "{row}"
+            );
+        }
+
+        #[test]
+        fn a_search_that_matches_an_author_keeps_the_author() {
+            let mut app = list(vec![summary(1), summary(2)], false);
+            press(&mut app, KeyCode::Char('/'));
+            for c in "octo".chars() {
+                press(&mut app, KeyCode::Char(c));
+            }
+            let searched = header(&app, 80);
+            assert!(searched.contains("Author"), "{searched}");
+            let buffer = buffer(&app, 80);
+            let row = first_row(&app, 80);
+            let at = row.find("octo").unwrap();
+            let x = u16::try_from(row[..at].chars().count()).unwrap();
+            let y = (0..buffer.area.height)
+                .find(|&y| (0..80).any(|x| buffer[(x, y)].symbol() == "▌"))
+                .unwrap();
+            assert_eq!(buffer[(x, y)].bg, Color::Yellow, "{row}");
+            // Without the search, it gives way at 80 columns.
+            press(&mut app, KeyCode::Esc);
+            let plain = header(&app, 80);
+            assert!(!plain.contains("Author"), "{plain}");
         }
 
         #[test]
