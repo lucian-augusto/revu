@@ -131,9 +131,14 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         format!(" {} ", tab.filter.label())
     };
+    // The corners, the tab's name and a gap go first.
+    let room = usize::from(area.width).saturating_sub(title.width() + 3);
     let mut block = Block::bordered()
         .title(title)
         .border_style(Style::new().dark_gray());
+    if let Some(note) = unlisted_note(app, tab, room) {
+        block = block.title(note.right_aligned());
+    }
     if let Some(note) = completeness_note(tab) {
         block = block.title_bottom(note);
     }
@@ -290,12 +295,42 @@ fn row(pr: &PullRequestSummary, now: Timestamp, needle: Option<&Needle>) -> Vec<
 /// cap, or a turn that ended out of sight, unread.
 fn assistant_cell(app: &App, id: &PullRequestRef) -> Cell<'static> {
     match assistant::mark(app, id) {
-        Some(Mark::Working) => Cell::from(spinner(app)).fg(ACCENT),
-        Some(Mark::AtTheCap) => Cell::from("■").yellow(),
-        Some(Mark::Done) => Cell::from("●").fg(ACCENT),
-        Some(Mark::Failed) => Cell::from("✗").red(),
+        Some(mark) => Cell::from(mark_span(app, mark)),
         None => Cell::from(""),
     }
+}
+
+/// A mark as the AI column draws it.
+fn mark_span(app: &App, mark: Mark) -> Span<'static> {
+    match mark {
+        Mark::Working => Span::from(spinner(app)).fg(ACCENT),
+        Mark::AtTheCap => Span::from("■").yellow(),
+        Mark::Done => Span::from("●").fg(ACCENT),
+        Mark::Failed => Span::from("✗").red(),
+    }
+}
+
+/// The assistant's marks that have no row on screen, as the AI column
+/// would show them: the pull request by name when there is one, else how
+/// many, with the most pressing mark. Shorter when `room` is too narrow,
+/// and left out when even that doesn't fit.
+fn unlisted_note(app: &App, tab: &InboxTab, room: usize) -> Option<Line<'static>> {
+    let waiting = assistant::unlisted(app, |id| tab.shown().any(|pr| pr.id == *id));
+    let &(first, mark) = waiting.first()?;
+    let long = match waiting.len() {
+        1 => first.to_string(),
+        n => format!("{n} not in this list"),
+    };
+    [long, waiting.len().to_string()]
+        .into_iter()
+        .map(|what| {
+            Line::from(vec![
+                " AI ".into(),
+                mark_span(app, mark),
+                format!(" {what} ").into(),
+            ])
+        })
+        .find(|line| line.width() <= room)
 }
 
 /// The required checks, which the CI sort uses. Where the repository
@@ -906,5 +941,184 @@ mod tests {
         hostile::assert_safe(&render_buffer(&app), &["«se»"]);
         let screen = render(&app);
         assert!(screen.contains("matches “«se»"), "{screen}");
+    }
+
+    /// The assistant's marks on pull requests the list has no row for.
+    mod unlisted {
+        use crossterm::event::KeyCode;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use revu_ai_assistant::domain::{AgentEvent, Ask, SessionId, Spend};
+        use revu_kernel::WebUrl;
+        use revu_pull_requests::domain::InboxFilter;
+
+        use crate::tui::app::App;
+        use crate::tui::assistant;
+        use crate::tui::fixtures::{id, loaded, page, press, summary};
+        use crate::tui::msg::Msg;
+        use crate::tui::update::update;
+        use crate::tui::view::draw;
+
+        /// The PR list with rows for pull requests `numbers`, named as
+        /// [`id`] names them.
+        fn list(numbers: &[u64]) -> App {
+            let mut app = App::new();
+            app.start();
+            let rows = numbers.iter().copied().map(summary).collect();
+            update(
+                &mut app,
+                Msg::InboxLoaded {
+                    filter: InboxFilter::ReviewRequested,
+                    result: Ok(page(rows)),
+                },
+            );
+            app
+        }
+
+        /// The top border of the list's frame, `width` wide.
+        fn top(app: &App, width: u16) -> String {
+            let mut terminal = Terminal::new(TestBackend::new(width, 12)).unwrap();
+            terminal.draw(|frame| draw(frame, app)).unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..buffer.area.height)
+                .map(|y| {
+                    (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .find(|line| line.contains("Review requested") && line.contains('┌'))
+                .unwrap()
+        }
+
+        fn event(app: &mut App, number: u64, event: AgentEvent) {
+            update(
+                app,
+                Msg::Assistant {
+                    id: id(number),
+                    turn: 1,
+                    event,
+                },
+            );
+        }
+
+        fn finished(app: &mut App, number: u64) {
+            let ended = AgentEvent::Finished {
+                turns: None,
+                total: None,
+            };
+            event(app, number, ended);
+        }
+
+        /// Ask about pull request `number`, opened by its name, then go
+        /// back to the list while the turn runs.
+        fn ask_about(app: &mut App, number: u64) {
+            let url = WebUrl::pull_request("github.com", &id(number)).unwrap();
+            app.open(id(number), url);
+            loaded(app, number, Ok(number));
+            assistant::ask(app, Ask::FullReview).unwrap();
+            press(app, KeyCode::Char('q'));
+        }
+
+        #[test]
+        fn a_turn_that_ends_behind_a_question_is_still_reported() {
+            let mut app = list(&[1]);
+            ask_about(&mut app, 7);
+            // Quitting asks first, as the turn is still running.
+            press(&mut app, KeyCode::Char('q'));
+            assert!(app.status.as_ref().unwrap().text.contains("q again"));
+            finished(&mut app, 7);
+            // The question keeps its place, then goes with the next key.
+            assert!(app.status.as_ref().unwrap().text.contains("q again"));
+            press(&mut app, KeyCode::Char('j'));
+            assert!(app.status.is_none());
+            let top = top(&app, 120);
+            assert!(top.contains(" AI ● acme/api#7 "), "{top}");
+        }
+
+        #[test]
+        fn a_pull_request_with_a_row_has_its_mark_there() {
+            let mut app = list(&[1]);
+            ask_about(&mut app, 1);
+            finished(&mut app, 1);
+            let top = top(&app, 120);
+            assert!(!top.contains(" AI "), "{top}");
+        }
+
+        #[test]
+        fn a_running_turn_isnt_waiting() {
+            let mut app = list(&[1]);
+            ask_about(&mut app, 7);
+            let top = top(&app, 120);
+            assert!(!top.contains(" AI "), "{top}");
+        }
+
+        #[test]
+        fn several_are_counted_the_most_pressing_mark_first() {
+            let mut app = list(&[1]);
+            ask_about(&mut app, 7);
+            finished(&mut app, 7);
+            ask_about(&mut app, 8);
+            event(&mut app, 8, AgentEvent::Failed("it stopped".into()));
+            let top8 = top(&app, 120);
+            assert!(top8.contains(" AI ✗ 2 not in this list "), "{top8}");
+
+            ask_about(&mut app, 9);
+            event(
+                &mut app,
+                9,
+                AgentEvent::Started(SessionId::parse("s-9").unwrap()),
+            );
+            let capped = AgentEvent::Capped {
+                cap: Spend::dollars(1.0),
+                total: None,
+            };
+            event(&mut app, 9, capped);
+            let top9 = top(&app, 120);
+            assert!(top9.contains(" AI ■ 3 not in this list "), "{top9}");
+        }
+
+        #[test]
+        fn a_row_the_search_hides_counts() {
+            let mut app = list(&[1, 2]);
+            ask_about(&mut app, 1);
+            finished(&mut app, 1);
+            press(&mut app, KeyCode::Char('/'));
+            for c in "#2".chars() {
+                press(&mut app, KeyCode::Char(c));
+            }
+            let top = top(&app, 120);
+            assert!(top.contains(" AI ● acme/api#1 "), "{top}");
+        }
+
+        #[test]
+        fn looking_at_its_tab_clears_it() {
+            let mut app = list(&[1]);
+            ask_about(&mut app, 7);
+            finished(&mut app, 7);
+            let url = WebUrl::pull_request("github.com", &id(7)).unwrap();
+            app.open(id(7), url);
+            loaded(&mut app, 7, Ok(7));
+            press(&mut app, KeyCode::Char('3'));
+            press(&mut app, KeyCode::Char('q'));
+            let top = top(&app, 120);
+            assert!(!top.contains(" AI "), "{top}");
+        }
+
+        #[test]
+        fn a_narrow_list_shortens_the_note_before_the_tab_name() {
+            let mut app = list(&[1]);
+            ask_about(&mut app, 7);
+            finished(&mut app, 7);
+            // " Review requested " and " AI ● acme/api#7 " need 18 + 17,
+            // the corners 2 and a gap 1.
+            assert!(top(&app, 38).contains(" AI ● acme/api#7 "));
+            let shorter = top(&app, 37);
+            assert!(shorter.contains(" Review requested "), "{shorter}");
+            assert!(shorter.contains(" AI ● 1 "), "{shorter}");
+            // " AI ● 1 " needs 8.
+            let none = top(&app, 28);
+            assert!(none.contains(" Review requested "), "{none}");
+            assert!(!none.contains(" AI "), "{none}");
+        }
     }
 }
