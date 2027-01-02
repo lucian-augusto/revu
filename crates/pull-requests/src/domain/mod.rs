@@ -17,7 +17,7 @@ pub use model::{
     CiReading, CiStatus, Favourites, FavouritesError, InboxFilter, InboxPage, PullRequestSummary,
     RequiredCi, RequiredCiReport, ReviewDecision,
 };
-pub use patch::{DiffLine, Hunk, LineKind, MAX_PATCH_LINES, Patch, PatchError, Problem};
+pub use patch::{DiffLine, Hunk, LineKind, MAX_PATCH_LINES, Patch, PatchError, Problem, numbered};
 pub use pull_request::{
     ChangedFile, FileDiff, FileStatus, Gap, Incomplete, MAX_PULL_REQUEST_PATCH_BYTES,
     MAX_PULL_REQUEST_PATCH_LINES, MergeQueueEntry, MergeQueueState, PatchBudget, PullRequest,

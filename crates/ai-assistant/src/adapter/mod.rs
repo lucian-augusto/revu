@@ -3,6 +3,8 @@
 //! it is (`process`, `project_files`, `workdir`).
 
 pub mod claude_code;
+#[cfg(all(test, unix))]
+mod fake;
 pub mod git;
 mod process;
 pub mod project_files;

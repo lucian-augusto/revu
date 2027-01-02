@@ -150,7 +150,7 @@ pub fn mark(app: &App, id: &PullRequestRef) -> Option<Mark> {
     let session = &conversation.session;
     if session.status() == Status::Working {
         Some(Mark::Working)
-    } else if conversation.offer_continue && session.can_continue() {
+    } else if waits_at_the_cap(conversation) {
         Some(Mark::AtTheCap)
     } else if conversation.unread {
         Some(match session.transcript().last() {
@@ -160,6 +160,12 @@ pub fn mark(app: &App, id: &PullRequestRef) -> Option<Mark> {
     } else {
         None
     }
+}
+
+/// Whether the turn stopped at the spending limit and its tab asks whether
+/// to go on: only in a session that can be continued.
+fn waits_at_the_cap(conversation: &Conversation) -> bool {
+    conversation.offer_continue && conversation.session.can_continue()
 }
 
 /// Whether the pull request's *Assistant* tab is on screen.
@@ -193,11 +199,15 @@ fn ended(app: &mut App, id: &PullRequestRef) {
     if app.armed.is_some() || app.status.as_ref().is_some_and(|s| s.is_error) {
         return;
     }
+    let asks = waits_at_the_cap(conversation);
     app.status = Some(match conversation.session.transcript().last() {
-        Some(Entry::Capped { cap, .. }) => Notice::info(format!(
+        Some(Entry::Capped { cap, .. }) if asks => Notice::info(format!(
             "The assistant stopped at the {cap} cap on {id}: its Assistant tab asks whether to \
              go on."
         )),
+        Some(Entry::Capped { cap, .. }) => {
+            Notice::info(format!("The assistant stopped at the {cap} cap on {id}."))
+        }
         Some(Entry::Failed(_)) => Notice::error(format!(
             "The assistant's turn on {id} failed: its Assistant tab says why."
         )),
@@ -560,6 +570,31 @@ mod tests {
             Some((
                 "The assistant's turn on acme/api#1 failed: its Assistant tab says why.",
                 true
+            ))
+        );
+    }
+
+    #[test]
+    fn a_cap_with_no_session_to_continue_isnt_at_the_cap() {
+        let mut app = app();
+        ask(&mut app, Ask::FullReview).unwrap();
+        press(&mut app, KeyCode::Char('q'));
+        // It stopped before it said which session it ran in.
+        event(
+            &mut app,
+            1,
+            AgentEvent::Capped {
+                cap: Spend::dollars(1.0),
+                total: None,
+            },
+        );
+        assert_eq!(mark(&app, &id(1)), Some(Mark::Done));
+        // Nor does the status bar promise a question the tab won't ask.
+        assert_eq!(
+            status(&app),
+            Some((
+                "The assistant stopped at the $1.00 cap on acme/api#1.",
+                false
             ))
         );
     }

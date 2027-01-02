@@ -352,19 +352,39 @@ fn files_an_agent_may_load_as_instructions_are_left_out() {
             file("sub/.MCP.json", 1),
             // As a disk that ignores case sees them: `ſ` is `s`.
             file("a/.mcp.j\u{17f}on", 1),
+            // Devin's. It runs the commands set in a `.devin` folder.
+            file(".devin/hooks.v1.json", 1),
+            file("pkg/.Devin/config.json", 1),
+            file(".agents/skills/review/SKILL.md", 1),
+            file("pkg/.Agents/agents/helper.md", 1),
+            file("AGENTS.md", 1),
+            file("docs/agents.MD", 1),
+            file("AGENTS.local.md", 1),
+            file("agent.md", 1),
+            file("pkg/.WindsurfRules", 1),
             // Names an agent doesn't load stay.
             file("claude.rs", 1),
             file("CLAUDE.md.bak", 1),
             file("docs/claude/notes.md", 1),
+            file("devin/agents.rs", 1),
+            file("agents/skills/list.md", 1),
+            file(".github/workflows/ci.yml", 1),
         ]),
         &CopyLimits::default(),
     );
     assert_eq!(
         copied(&plan),
-        ["claude.rs", "CLAUDE.md.bak", "docs/claude/notes.md"]
+        [
+            "claude.rs",
+            "CLAUDE.md.bak",
+            "docs/claude/notes.md",
+            "devin/agents.rs",
+            "agents/skills/list.md",
+            ".github/workflows/ci.yml"
+        ]
     );
     assert!(plan.left_out.iter().all(|l| l.why == Left::AgentConfig));
-    assert_eq!(plan.left_out.len(), 8);
+    assert_eq!(plan.left_out.len(), 17);
 }
 
 #[test]

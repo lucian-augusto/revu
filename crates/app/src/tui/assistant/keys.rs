@@ -546,17 +546,17 @@ mod tests {
         assert_eq!(about.commit(), &head, "the commit on screen");
         assert_eq!(
             about.before(),
-            ["     pub fn check(&self) {", "-        old();"]
+            ["12      pub fn check(&self) {", "13 -        old();"]
         );
-        assert_eq!(about.line(), "+        new();");
-        assert_eq!(about.after(), ["+        more();", "     }"]);
+        assert_eq!(about.line(), "13 +        new();");
+        assert_eq!(about.after(), ["14 +        more();", "15      }"]);
 
         // Enter with nothing typed: explain it.
         let effects = press(&mut app, KeyCode::Enter);
         match asked(&effects) {
             Ask::AboutLine(line) => {
                 assert_eq!(line.question(), None);
-                assert_eq!(line.line(), "+        new();");
+                assert_eq!(line.line(), "13 +        new();");
             }
             other => panic!("not about the line: {other:?}"),
         }

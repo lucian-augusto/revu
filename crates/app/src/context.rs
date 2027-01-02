@@ -83,7 +83,7 @@ fn file(file: &ChangedFile) -> ContextFile {
         // Only a diff revu read; one it couldn't, or didn't load, isn't
         // guessed at.
         patch: match &file.diff {
-            FileDiff::Parsed(patch) => Some(patch.to_string()),
+            FileDiff::Parsed(patch) => Some(patch.numbered()),
             FileDiff::Unavailable | FileDiff::NotLoaded | FileDiff::Unreadable(_) => None,
         },
     }
@@ -183,9 +183,9 @@ mod tests {
         );
         assert_eq!(files[2].previous_path.as_deref(), Some("src/old.rs"));
         assert_eq!((files[0].additions, files[0].deletions), (3, 2));
-        // The diff revu read, as text that reads back the same.
+        // The diff revu read, with the line numbers the Files tab shows.
         let text = files[0].patch.as_deref().unwrap();
-        assert_eq!(Patch::parse(text).unwrap(), Patch::parse(PATCH).unwrap());
+        assert_eq!(text, Patch::parse(PATCH).unwrap().numbered());
         // No diff from GitHub, or not loaded: none is made up.
         assert_eq!(files[1].patch, None);
         assert_eq!(files[2].patch, None);
@@ -345,7 +345,9 @@ mod tests {
             "Title: Add per-token rate limiting",
             "- src/limits.rs (modified, +3 -2): diff below",
             "- src/new.rs (renamed, was src/old.rs, +3 -2): no diff",
-            "--- diff of src/limits.rs ---\n@@ -12,3 +12,4 @@ impl Limiter {",
+            "--- diff of src/limits.rs ---\n@@ -12,3 +12,4 @@ impl Limiter {\n\
+             12      pub fn check(&self) {\n13 -        old();\n13 +        new();\n\
+             14 +        more();\n15      }\n",
             "- mona (member), approved,",
             "- bo (contributor),",
         ] {
