@@ -1418,8 +1418,12 @@ mod tests {
             let top = top(&app, 120);
             assert!(!top.contains(" AI "), "{top}");
             let lines = screen(&app, 120);
-            let row = lines.iter().find(|line| line.contains("acme/api#7 "));
-            assert!(row.is_some_and(|row| row.contains('●')), "{lines:#?}");
+            // The AI column's cell: right after the name.
+            let mark = lines
+                .iter()
+                .find_map(|line| line.split("acme/api#7 ").nth(1))
+                .and_then(|rest| rest.split_whitespace().next());
+            assert_eq!(mark, Some("●"), "{lines:#?}");
         }
 
         #[test]

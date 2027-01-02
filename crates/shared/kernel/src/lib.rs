@@ -91,6 +91,9 @@ impl std::hash::Hash for RepoName {
         for b in folded(&self.owner).chain(*b"/").chain(folded(&self.name)) {
             state.write_u8(b);
         }
+        // Where the name ends, as `str` marks it: so `(a/b, "cx")` and
+        // `(a/bc, "x")` don't hash alike. No name has this byte.
+        state.write_u8(0xff);
     }
 }
 
@@ -366,6 +369,9 @@ mod tests {
         assert_ne!(ab, a);
         // Nor do they hash alike, which would put them in one bucket.
         assert_ne!(hash_of(&ab), hash_of(&a));
+        // Nor with what follows them in a key, such as a check's name.
+        let (b, bc): (RepoName, RepoName) = ("a/b".parse().unwrap(), "a/bc".parse().unwrap());
+        assert_ne!(hash_of(&(b, "cx")), hash_of(&(bc, "x")));
     }
 
     #[test]
