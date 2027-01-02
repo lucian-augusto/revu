@@ -76,8 +76,22 @@ pub async fn run(
     }
     let result = event_loop(&mut terminal, services, pull_request, sort).await;
     let _ = execute!(stdout(), DisableBracketedPaste);
-    ratatui::restore();
+    give_back(terminal);
     result
+}
+
+/// Leave the terminal as it was. Once it's closed that fails, which ratatui
+/// says on the terminal (in `restore`, and as a `Terminal` is dropped). That
+/// fails too, as a panic, and revu would end on the spot, with the agent
+/// running and the conversations on disk. So here the log is told.
+fn give_back(mut terminal: DefaultTerminal) {
+    if let Err(error) = ratatui::try_restore() {
+        tracing::warn!(%error, "could not restore the terminal");
+    }
+    if let Err(error) = terminal.show_cursor() {
+        tracing::warn!(%error, "could not show the cursor");
+        std::mem::forget(terminal);
+    }
 }
 
 /// The app running: its state, the effects it asked for, and their answers

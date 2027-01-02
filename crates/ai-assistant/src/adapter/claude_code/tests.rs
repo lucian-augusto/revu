@@ -368,6 +368,29 @@ async fn closing_a_session_removes_its_folder_and_claude_codes_copy() {
     assert!(theirs.exists());
 }
 
+#[test]
+fn quitting_during_a_turn_ends_it_and_removes_its_folder() {
+    let fake = Fake::new(&format!("{}exec sleep 30", prints(&[INIT])));
+    let agent = fake.agent(limits());
+    let revu = tokio::runtime::Runtime::new().unwrap();
+    revu.block_on(async {
+        let mut events = agent.run(turn(None)).unwrap();
+        assert!(matches!(events.recv().await, Some(AgentEvent::Started(_))));
+        tokio::spawn(async move { while events.recv().await.is_some() {} });
+    });
+    let folder = PathBuf::from(fake.log("cwd").trim_end());
+    assert!(folder.exists() && !fake.is_gone(), "its turn runs");
+
+    // What's left of revu goes, with the turn still on its runtime.
+    drop(agent);
+    drop(revu);
+    let deadline = Instant::now() + PATIENCE;
+    while folder.exists() || !fake.is_gone() {
+        assert!(Instant::now() < deadline, "{folder:?} or its agent is left");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[tokio::test]
 async fn a_session_closed_while_its_turn_runs_goes_when_the_turn_ends() {
     let home = tempfile::tempdir().unwrap();

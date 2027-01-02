@@ -6,7 +6,8 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::pin::pin;
+use std::process::{Output, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -49,9 +50,12 @@ const CHECK_TIME: Duration = Duration::from_secs(30);
 /// How long a program may take to exit after its result (it may still be
 /// saving the session a follow-up resumes) before it is killed.
 const EXIT_GRACE: Duration = Duration::from_secs(5);
-/// How long the end of its error output is waited for once it has
-/// stopped: something it started may hold the stream open.
-const STDERR_WAIT: Duration = Duration::from_secs(1);
+/// How long the end of its output is waited for once it has stopped:
+/// something it started may hold it open.
+const OUTPUT_WAIT: Duration = Duration::from_secs(1);
+/// And then, once what it started is killed too: what left its group isn't,
+/// and may hold the output open for good.
+const LAST_WAIT: Duration = Duration::from_secs(3);
 
 /// Usual places of secrets in the home folder, denied to every agent by
 /// name, though its lock-down already keeps reads in its own folder.
@@ -183,6 +187,8 @@ impl Program {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
         command
     }
 
@@ -210,7 +216,8 @@ impl Program {
         let shown = format!("{} {}", self.name(), args.join(" "));
         let mut command = self.command(dir, env);
         command.args(args);
-        let output = timeout(CHECK_TIME, command.output())
+        let program = self.spawn(&mut command)?;
+        let output = timeout(CHECK_TIME, program.output())
             .await
             .map_err(|_| AssistError::Start(format!("{shown} took too long")))?
             .map_err(|e| self.spawn_error(e))?;
@@ -273,13 +280,11 @@ impl Program {
     pub fn start(
         &self,
         command: &mut Command,
-    ) -> Result<(Child, ChildStdin, ChildStdout), AssistError> {
-        let mut child = command
-            .stdin(Stdio::piped())
-            .spawn()
-            .map_err(|e| self.spawn_error(e))?;
+    ) -> Result<(Running, ChildStdin, ChildStdout), AssistError> {
+        let mut program = self.spawn(command.stdin(Stdio::piped()))?;
+        let child = &mut program.child;
         match (child.stdin.take(), child.stdout.take()) {
-            (Some(stdin), Some(stdout)) => Ok((child, stdin, stdout)),
+            (Some(stdin), Some(stdout)) => Ok((program, stdin, stdout)),
             _ => Err(AssistError::Start(format!(
                 "no output from {}",
                 self.name()
@@ -287,20 +292,29 @@ impl Program {
         }
     }
 
+    fn spawn(&self, command: &mut Command) -> Result<Running, AssistError> {
+        let child = command.spawn().map_err(|e| self.spawn_error(e))?;
+        Ok(Running {
+            group: Group::of(&child),
+            child,
+        })
+    }
+
     /// Follow a running program while `read` reads its output, until that
     /// says how the turn ended (`None`: the output did, without saying).
     /// The time limit and cancelling cover the whole turn, waits included;
-    /// the process is killed however it ends.
+    /// the process is killed however it ends, and what it started with it
+    /// (not on Windows).
     pub async fn follow(
         &self,
-        mut child: Child,
+        mut program: Running,
         time: Duration,
         tx: &mpsc::Sender<AgentEvent>,
         read: impl Future<Output = Option<Stop>>,
     ) -> Stop {
         let deadline = Instant::now() + time;
         let stop = tokio::select! {
-            stop = self.watch(&mut child, read) => stop,
+            stop = self.watch(&mut program, read) => stop,
             () = tx.closed() => Stop::Cancelled,
             () = sleep_until(deadline) => {
                 let minutes = time.as_secs().div_ceil(60).max(1);
@@ -308,27 +322,27 @@ impl Program {
                 Stop::failed(format!("revu stopped it: it took longer than {minutes} minute{s}."))
             }
         };
-        stop_child(&mut child).await;
+        program.stop().await;
         stop
     }
 
     /// Follow a running program until its turn ends.
-    async fn watch(&self, child: &mut Child, read: impl Future<Output = Option<Stop>>) -> Stop {
-        let stderr = child.stderr.take().map(|stderr| tokio::spawn(tail(stderr)));
-        let ended = read.await;
-        match ended {
+    async fn watch(&self, program: &mut Running, read: impl Future<Output = Option<Stop>>) -> Stop {
+        let stderr = program.child.stderr.take();
+        let stderr = stderr.map(|stderr| tokio::spawn(tail(stderr)));
+        match program.ends(read).await.flatten() {
             Some(Stop::Finished(event)) => {
                 // Let it exit on its own first: it may still be saving.
-                let _ = timeout(EXIT_GRACE, child.wait()).await;
+                let _ = timeout(EXIT_GRACE, program.child.wait()).await;
                 Stop::Finished(event)
             }
             Some(stop) => stop,
             // The output ended without a result: say what the program said.
             None => {
-                let status = timeout(Duration::from_secs(5), child.wait()).await;
-                stop_child(child).await;
+                let status = timeout(Duration::from_secs(5), program.child.wait()).await;
+                program.stop().await;
                 let tail = match stderr {
-                    Some(task) => match timeout(STDERR_WAIT, task).await {
+                    Some(task) => match timeout(OUTPUT_WAIT, task).await {
                         Ok(Ok(tail)) => tail,
                         _ => String::new(),
                     },
@@ -352,10 +366,88 @@ impl Program {
     }
 }
 
-/// Kill the child if it still runs, and wait for it.
-async fn stop_child(child: &mut Child) {
-    if let Ok(None) = child.try_wait() {
-        let _ = child.kill().await;
+/// A program that runs, and what it started: dropped, they're all killed.
+pub struct Running {
+    /// Before the program, so it's killed first: see [`Running::stop`].
+    group: Group,
+    child: Child,
+}
+
+impl Running {
+    /// Kill it if it still runs, and what it started, and wait for it. The
+    /// group goes first: until its leader is waited for, no other program
+    /// can get its id. (One that ended by itself has been waited for: if it
+    /// left nothing in its group, the id could in theory be another's.)
+    async fn stop(&mut self) {
+        self.group.kill();
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill().await;
+        }
+    }
+
+    /// What `read` says of its output, `None` if that never ends. Once the
+    /// program is gone, something it started may still hold the output
+    /// open: killed after a moment, so that `read` gets to its end. What the
+    /// kill doesn't reach isn't waited for much longer.
+    async fn ends<T>(&mut self, read: impl Future<Output = T>) -> Option<T> {
+        let mut read = pin!(read);
+        tokio::select! {
+            ended = &mut read => return Some(ended),
+            _ = self.child.wait() => {}
+        }
+        if let Ok(ended) = timeout(OUTPUT_WAIT, &mut read).await {
+            return Some(ended);
+        }
+        self.group.kill();
+        timeout(LAST_WAIT, read).await.ok()
+    }
+
+    /// All it prints, once it's done.
+    async fn output(mut self) -> io::Result<Output> {
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let (out, err) = (self.child.stdout.take(), self.child.stderr.take());
+        let read =
+            async { tokio::try_join!(read_all(out, &mut stdout), read_all(err, &mut stderr)) };
+        // If that never ends, the program is gone: what came is all it said.
+        self.ends(read).await.transpose()?;
+        Ok(Output {
+            status: self.child.wait().await?,
+            stdout,
+            stderr,
+        })
+    }
+}
+
+/// What a program started, and itself: each leads a process group of its
+/// own, and what it starts is in it, unless it leaves on purpose. Killed
+/// when dropped. On Windows it's nothing: only the program itself is killed.
+struct Group(#[cfg(unix)] Option<rustix::process::Pid>);
+
+impl Group {
+    #[cfg(unix)]
+    fn of(program: &Child) -> Self {
+        let id = program.id().and_then(|id| i32::try_from(id).ok());
+        Self(id.and_then(rustix::process::Pid::from_raw))
+    }
+
+    #[cfg(not(unix))]
+    fn of(_: &Child) -> Self {
+        Self()
+    }
+
+    /// Once: later its id may be another's.
+    fn kill(&mut self) {
+        #[cfg(unix)]
+        if let Some(id) = self.0.take() {
+            // An error means nothing is left in it.
+            let _ = rustix::process::kill_process_group(id, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.kill();
     }
 }
 
@@ -383,6 +475,18 @@ pub async fn next_line(reader: &mut (impl AsyncBufRead + Unpin)) -> io::Result<O
     }
 }
 
+/// Everything from a stream, until its end. `into` keeps what came even if
+/// this is dropped before.
+async fn read_all(
+    from: Option<impl tokio::io::AsyncRead + Unpin>,
+    into: &mut Vec<u8>,
+) -> io::Result<()> {
+    if let Some(mut from) = from {
+        while from.read_buf(into).await? > 0 {}
+    }
+    Ok(())
+}
+
 /// The last [`STDERR_TAIL_BYTES`] of a stream, as text.
 async fn tail(mut stream: impl tokio::io::AsyncRead + Unpin) -> String {
     let mut kept = Vec::new();
@@ -404,6 +508,8 @@ mod tests {
     use tokio::io::BufReader;
 
     use super::*;
+    #[cfg(unix)]
+    use crate::adapter::fake::{PATIENCE, Script};
 
     #[test]
     fn names_match_as_the_system_compares_them() {
@@ -440,5 +546,205 @@ mod tests {
         let kept = tail(text.as_bytes()).await;
         assert_eq!(kept.len(), STDERR_TAIL_BYTES);
         assert!(kept.ends_with("END"));
+    }
+
+    /// A program that starts a helper, which would go on for 30 seconds,
+    /// says it's ready, then does the rest of `script`.
+    #[cfg(unix)]
+    struct Helped {
+        script: Script,
+        program: Program,
+    }
+
+    #[cfg(unix)]
+    impl Helped {
+        /// The helper writes to `output`.
+        fn new(output: &str, then: &str) -> Self {
+            let script = Script::new("agent", |log| {
+                let log = log.display();
+                format!(
+                    "#!/bin/sh\nsleep 30 {output} &\necho $! > {log}/helper\necho ready\n{then}\n"
+                )
+            });
+            let program = Program::new(&script.program, &["--help"], &["ready"]);
+            Self { script, program }
+        }
+
+        fn env(&self) -> Env {
+            only(&self.program.parent_env, &["PATH"])
+        }
+
+        /// It runs, and so does its helper.
+        async fn start(&self) -> (Running, BufReader<ChildStdout>) {
+            let mut command = self.program.command(self.script.dir.path(), &self.env());
+            let (running, _stdin, stdout) = self.program.start(&mut command).unwrap();
+            let mut stdout = BufReader::new(stdout);
+            let ready = timeout(PATIENCE, next_line(&mut stdout)).await;
+            assert_eq!(ready.unwrap().unwrap(), Some(b"ready".to_vec()));
+            (running, stdout)
+        }
+
+        async fn helper_goes(&self, when: &str) {
+            let deadline = Instant::now() + PATIENCE;
+            while !self.script.is_gone_as("helper") {
+                assert!(Instant::now() < deadline, "{when}: its helper still runs");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    const NOWHERE: &str = ">/dev/null 2>&1";
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_a_program_started_goes_with_it() {
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Ends {
+            Finished,
+            StoppedByRevu,
+            WithoutAResult,
+            OutOfTime,
+            Cancelled,
+        }
+        for how in [
+            Ends::Finished,
+            Ends::StoppedByRevu,
+            Ends::WithoutAResult,
+            Ends::OutOfTime,
+            Ends::Cancelled,
+        ] {
+            let stays = !matches!(how, Ends::Finished | Ends::WithoutAResult);
+            let helped = Helped::new(NOWHERE, if stays { "exec sleep 30" } else { "" });
+            let (running, _stdout) = helped.start().await;
+            let (tx, rx) = mpsc::channel(1);
+            let read = async {
+                let end = AgentEvent::Failed(String::new());
+                match how {
+                    Ends::Finished => Some(Stop::Finished(end)),
+                    Ends::StoppedByRevu => Some(Stop::Ended(end)),
+                    Ends::WithoutAResult => None,
+                    Ends::OutOfTime => std::future::pending().await,
+                    Ends::Cancelled => {
+                        drop(rx);
+                        std::future::pending().await
+                    }
+                }
+            };
+            let time = if how == Ends::OutOfTime {
+                Duration::from_millis(100)
+            } else {
+                PATIENCE
+            };
+            helped.program.follow(running, time, &tx, read).await;
+            helped.helper_goes(&format!("{how:?}")).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_a_program_started_goes_even_if_its_turn_never_runs() {
+        let helped = Helped::new(NOWHERE, "exec sleep 30");
+        drop(helped.start().await);
+        helped.helper_goes("never followed").await;
+
+        // A page of options that starts something: nothing follows that.
+        let helped = Helped::new(NOWHERE, "");
+        let dir = helped.script.dir.path();
+        helped.program.check(dir, &helped.env()).await.unwrap();
+        helped.helper_goes("its options printed").await;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_program_started_goes_when_revu_quits() {
+        // Quitting, or the terminal closing, ends the runtime with the turn
+        // still on it.
+        let runtime = || tokio::runtime::Runtime::new().unwrap();
+        let helped = Arc::new(Helped::new(NOWHERE, "exec sleep 30"));
+        let quit = runtime();
+        let (running, _stdout) = quit.block_on(helped.start());
+        let turn = Arc::clone(&helped);
+        quit.spawn(async move {
+            let (tx, _rx) = mpsc::channel(1);
+            let read = std::future::pending();
+            turn.program.follow(running, PATIENCE, &tx, read).await
+        });
+        drop(quit);
+        runtime().block_on(helped.helper_goes("revu quit"));
+    }
+
+    /// Follow `running`, reading its output: why it failed, and whether the
+    /// output came to its end.
+    #[cfg(unix)]
+    async fn failure(
+        helped: &Helped,
+        running: Running,
+        mut stdout: BufReader<ChildStdout>,
+    ) -> (String, bool) {
+        let mut ended = false;
+        let read = async {
+            while let Ok(Some(_)) = next_line(&mut stdout).await {}
+            ended = true;
+            None
+        };
+        let (tx, _rx) = mpsc::channel(1);
+        match helped.program.follow(running, PATIENCE, &tx, read).await {
+            Stop::Ended(AgentEvent::Failed(why)) => (why, ended),
+            _ => panic!("not explained"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_helper_that_holds_the_output_doesnt_hold_the_turn() {
+        // The program is gone, and its helper has its output and errors, or
+        // only its errors, which say why it stopped.
+        for output in ["", ">/dev/null"] {
+            let helped = Helped::new(output, "echo last words >&2; exit 3");
+            let (running, stdout) = helped.start().await;
+            let (why, ended) = failure(&helped, running, stdout).await;
+            assert!(ended, "{output:?}: the helper still held it");
+            let all = "(exit status: 3): last words";
+            assert!(why.ends_with(all), "{output:?}: {why}");
+            helped.helper_goes("its program left").await;
+        }
+
+        // Nor the page of options.
+        let helped = Helped::new("", "");
+        let (dir, env) = (helped.script.dir.path(), helped.env());
+        let check = timeout(PATIENCE, helped.program.check(dir, &env)).await;
+        check.expect("its output isn't waited for").unwrap();
+        helped.helper_goes("its options printed").await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_helper_that_left_the_group_doesnt_hold_the_turn_either() {
+        let (followed, listed) = (Helped::new("", "exit 3"), Helped::new("", "exit 3"));
+        // As after `setsid`, and on Windows: the kill doesn't reach it.
+        let (mut running, stdout) = followed.start().await;
+        running.group.0 = None;
+        let mut command = listed
+            .program
+            .command(listed.script.dir.path(), &listed.env());
+        let mut options = listed.program.spawn(&mut command).unwrap();
+        options.group.0 = None;
+
+        let ((why, ended), options) = tokio::join!(
+            failure(&followed, running, stdout),
+            timeout(PATIENCE, options.output()),
+        );
+        assert!(why.ends_with("(exit status: 3)"), "{why}");
+        assert!(!ended, "nothing ended its output");
+        let options = options.expect("its output isn't waited for").unwrap();
+        assert_eq!(options.status.code(), Some(3));
+        assert_eq!(options.stdout, b"ready\n", "all it said");
+        for helped in [followed, listed] {
+            assert!(!helped.script.is_gone_as("helper"), "it held the output");
+            let helper = helped.script.log("helper");
+            let mut kill = std::process::Command::new("kill");
+            assert!(kill.arg(helper.trim()).status().unwrap().success());
+        }
     }
 }
