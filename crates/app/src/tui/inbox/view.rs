@@ -158,58 +158,35 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
     let needle = app.inbox.needle();
     // The assistant's column, once it has been asked anything.
     let assistant = !app.conversations.is_empty();
+    let sort = app.inbox.sort;
+    // Inside the frame, past the selected row's bar.
+    let width = area.width.saturating_sub(3);
+    let columns = columns(width, assistant, sort.column, tab);
     // The selected row's style is its own, not the table's highlight: the
     // table paints that over the cells, which would hide what a search
     // marked there.
     let rows = tab.shown().enumerate().map(|(i, pr)| {
-        let mut row = row(pr, now, needle.as_ref());
-        if assistant {
-            row.insert(1, assistant_cell(app, &pr.id));
-        }
-        let row = Row::new(row);
+        let cells = columns
+            .iter()
+            .map(|&(column, _)| cell(app, pr, column, now, needle.as_ref()));
+        let row = Row::new(cells);
         if i == tab.selected {
             row.style(Style::new().bg(Color::DarkGray).bold())
         } else {
             row
         }
     });
-    let mut widths = vec![
-        Constraint::Max(28),
-        Constraint::Min(24),
-        Constraint::Max(16),
-        Constraint::Length(13),
-        Constraint::Length(9),
-        Constraint::Length(12),
-        Constraint::Length(5),
-    ];
-    if assistant {
-        widths.insert(1, Constraint::Length(2));
-    }
-    let sort = app.inbox.sort;
-    let title = |column: SortColumn| {
-        if column == sort.column {
-            format!("{} {}", column.label(), arrow(sort.direction))
-        } else {
-            column.label().to_string()
-        }
-    };
-    let mut header = vec![
-        title(SortColumn::PullRequest),
-        title(SortColumn::Title),
-        title(SortColumn::Author),
-        title(SortColumn::Changes),
-        title(SortColumn::Ci),
-        title(SortColumn::Review),
-        title(SortColumn::Age),
-    ];
-    if assistant {
-        header.insert(1, "AI".to_owned());
-    }
+    let widths: Vec<Constraint> = columns.iter().map(|&(_, width)| width).collect();
+    let header = columns.iter().map(|&(column, _)| match column.sort() {
+        Some(by) if by == sort.column => format!("{} {}", by.label(), arrow(sort.direction)),
+        Some(by) => by.label().to_owned(),
+        None => "AI".to_owned(),
+    });
     let header = Row::new(header).style(Style::new().dark_gray().add_modifier(Modifier::BOLD));
     let table = Table::new(rows, widths)
         .header(header)
         .block(block)
-        .column_spacing(2)
+        .column_spacing(COLUMN_SPACING)
         .highlight_symbol("▌");
     let mut state = TableState::default().with_selected(Some(tab.selected));
     frame.render_stateful_widget(table, area, &mut state);
@@ -294,29 +271,151 @@ fn empty_message(tab: &InboxTab, app: &App) -> Line<'static> {
     }
 }
 
-fn row(pr: &PullRequestSummary, now: Timestamp, needle: Option<&Needle>) -> Vec<Cell<'static>> {
-    let id = Cell::from(marked(pr.id.to_string(), needle, Style::new().fg(ACCENT)));
-    let title = if pr.is_draft {
-        let mut line = marked(plain(&pr.title), needle, Style::new().dark_gray());
-        line.spans.insert(0, Span::raw("[draft] ").dark_gray());
-        Cell::from(line)
-    } else {
-        Cell::from(marked(plain(&pr.title), needle, Style::new()))
+/// A column of the PR list, in the order drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Column {
+    Name,
+    Assistant,
+    Title,
+    Author,
+    Changes,
+    Ci,
+    Review,
+    Age,
+}
+
+impl Column {
+    /// What the column sorts by; the assistant's column sorts nothing.
+    fn sort(self) -> Option<SortColumn> {
+        match self {
+            Self::Name => Some(SortColumn::PullRequest),
+            Self::Assistant => None,
+            Self::Title => Some(SortColumn::Title),
+            Self::Author => Some(SortColumn::Author),
+            Self::Changes => Some(SortColumn::Changes),
+            Self::Ci => Some(SortColumn::Ci),
+            Self::Review => Some(SortColumn::Review),
+            Self::Age => Some(SortColumn::Age),
+        }
+    }
+}
+
+/// The columns dropped, in turn, when the list is too narrow for them all:
+/// the least needed first. The name, which is what the reviewer opens and
+/// the search matches, the assistant's marks and the title stay.
+const GIVE_WAY: [Column; 5] = [
+    Column::Age,
+    Column::Changes,
+    Column::Author,
+    Column::Review,
+    Column::Ci,
+];
+
+/// The title's room before a column gives way to it; past that, the title
+/// takes what's left and is cut.
+const TITLE_ROOM: u16 = 24;
+const COLUMN_SPACING: u16 = 2;
+/// The most the name and author columns take; longer ones are cut.
+const NAME_MAX: usize = 28;
+const AUTHOR_MAX: usize = 16;
+
+/// The columns that fit `width`, each with its width: the name and author
+/// as wide as the longest shown (and their header), the title what's left.
+/// The column sorted by never gives way, so the order stays explained.
+fn columns(
+    width: u16,
+    assistant: bool,
+    sort: SortColumn,
+    tab: &InboxTab,
+) -> Vec<(Column, Constraint)> {
+    let header = |column: Column| {
+        let label = column.sort().map_or(2, |by| by.label().width());
+        // The sort's arrow and its space.
+        if column.sort() == Some(sort) {
+            label + 2
+        } else {
+            label
+        }
     };
-    let changes = Cell::from(Line::from(vec![
-        Span::raw(format!("+{}", pr.additions)).green(),
-        Span::raw(" "),
-        Span::raw(format!("−{}", pr.deletions)).red(),
-    ]));
-    vec![
-        id,
-        title,
-        Cell::from(marked(plain(&pr.author), needle, Style::new())),
-        changes,
-        ci_cell(pr.required_ci, pr.ci),
-        review_cell(pr.review_decision),
-        Cell::from(format::age(pr.updated_at, now)).style(Style::new().dark_gray()),
-    ]
+    let widest = |column: Column, max: usize, of: &dyn Fn(&PullRequestSummary) -> usize| {
+        let longest = tab.shown().map(of).max().unwrap_or(0);
+        u16::try_from(longest.max(header(column)).min(max)).unwrap_or(u16::MAX)
+    };
+    let name = widest(Column::Name, NAME_MAX, &|pr| pr.id.to_string().width());
+    let author = widest(Column::Author, AUTHOR_MAX, &|pr| plain(&pr.author).width());
+    let width_of = |column: Column| match column {
+        Column::Name => name,
+        Column::Assistant => 2,
+        Column::Title => TITLE_ROOM,
+        Column::Author => author,
+        Column::Changes => 13,
+        Column::Ci => 9,
+        Column::Review => 12,
+        Column::Age => 5,
+    };
+    let mut shown = vec![
+        Column::Name,
+        Column::Assistant,
+        Column::Title,
+        Column::Author,
+        Column::Changes,
+        Column::Ci,
+        Column::Review,
+        Column::Age,
+    ];
+    if !assistant {
+        shown.retain(|&column| column != Column::Assistant);
+    }
+    let needs = |shown: &[Column]| {
+        let spacing = COLUMN_SPACING * u16::try_from(shown.len().saturating_sub(1)).unwrap_or(0);
+        shown.iter().map(|&column| width_of(column)).sum::<u16>() + spacing
+    };
+    for column in GIVE_WAY {
+        if needs(&shown) <= width {
+            break;
+        }
+        if column.sort() != Some(sort) {
+            shown.retain(|&c| c != column);
+        }
+    }
+    shown
+        .into_iter()
+        .map(|column| {
+            let constraint = match column {
+                Column::Title => Constraint::Fill(1),
+                other => Constraint::Length(width_of(other)),
+            };
+            (column, constraint)
+        })
+        .collect()
+}
+
+fn cell(
+    app: &App,
+    pr: &PullRequestSummary,
+    column: Column,
+    now: Timestamp,
+    needle: Option<&Needle>,
+) -> Cell<'static> {
+    match column {
+        Column::Name => Cell::from(marked(pr.id.to_string(), needle, Style::new().fg(ACCENT))),
+        Column::Assistant => assistant_cell(app, &pr.id),
+        Column::Title if pr.is_draft => {
+            let mut line = marked(plain(&pr.title), needle, Style::new().dark_gray());
+            line.spans.insert(0, Span::raw("[draft] ").dark_gray());
+            Cell::from(line)
+        }
+        Column::Title => Cell::from(marked(plain(&pr.title), needle, Style::new())),
+        Column::Author => Cell::from(marked(plain(&pr.author), needle, Style::new())),
+        Column::Changes => Cell::from(Line::from(vec![
+            Span::raw(format!("+{}", pr.additions)).green(),
+            Span::raw(" "),
+            Span::raw(format!("−{}", pr.deletions)).red(),
+        ])),
+        Column::Ci => ci_cell(pr.required_ci, pr.ci),
+        Column::Review => review_cell(pr.review_decision),
+        Column::Age => Cell::from(format::age(pr.updated_at, now)).style(Style::new().dark_gray()),
+    }
 }
 
 /// The assistant's state on the pull request: working, waiting at the
@@ -1206,6 +1305,183 @@ mod tests {
             let none = top(&app, 28);
             assert!(none.contains(" Review requested "), "{none}");
             assert!(!none.contains(" AI "), "{none}");
+        }
+    }
+
+    /// Which columns the list keeps as the terminal narrows.
+    mod columns {
+        use crossterm::event::KeyCode;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        use ratatui::style::Color;
+        use revu_kernel::PullRequestRef;
+        use revu_pull_requests::domain::{
+            InboxFilter, InboxSort, PullRequestSummary, SortColumn, SortDirection,
+        };
+
+        use crate::tui::app::App;
+        use crate::tui::fixtures::{id, page, press, summary};
+        use crate::tui::inbox::sort_menu::arrow;
+        use crate::tui::msg::Msg;
+        use crate::tui::update::update;
+        use crate::tui::view::draw;
+
+        /// The dropped columns, least needed first.
+        const GIVE_WAY: [&str; 5] = ["Age", "Changes", "Author", "Review", "CI"];
+
+        fn list(rows: Vec<PullRequestSummary>, assistant: bool) -> App {
+            let mut app = App::new();
+            app.start();
+            update(
+                &mut app,
+                Msg::InboxLoaded {
+                    filter: InboxFilter::ReviewRequested,
+                    result: Ok(page(rows)),
+                },
+            );
+            if assistant {
+                app.conversations.insert(id(1), Default::default());
+            }
+            app
+        }
+
+        fn sorted_by(app: &mut App, column: SortColumn) {
+            app.inbox.sort = InboxSort {
+                column,
+                direction: SortDirection::Ascending,
+            };
+        }
+
+        fn buffer(app: &App, width: u16) -> ratatui::buffer::Buffer {
+            let mut terminal = Terminal::new(TestBackend::new(width, 12)).unwrap();
+            terminal.draw(|frame| draw(frame, app)).unwrap();
+            terminal.backend().buffer().clone()
+        }
+
+        fn lines(app: &App, width: u16) -> Vec<String> {
+            let buffer = buffer(app, width);
+            (0..buffer.area.height)
+                .map(|y| {
+                    (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect()
+        }
+
+        fn header(app: &App, width: u16) -> String {
+            lines(app, width)
+                .into_iter()
+                .find(|line| line.contains("Pull request"))
+                .unwrap_or_default()
+        }
+
+        /// The first row's line.
+        fn first_row(app: &App, width: u16) -> String {
+            lines(app, width)
+                .into_iter()
+                .find(|line| line.contains('▌'))
+                .unwrap()
+        }
+
+        #[test]
+        fn at_80_columns_a_row_says_which_pull_request_it_is() {
+            for assistant in [false, true] {
+                let app = list(vec![summary(1)], assistant);
+                let row = first_row(&app, 80);
+                assert!(row.contains("acme/api#1"), "{assistant}: {row}");
+                let header = header(&app, 80);
+                assert_eq!(header.contains(" AI "), assistant, "{header}");
+            }
+        }
+
+        #[test]
+        fn columns_give_way_least_needed_first() {
+            for assistant in [false, true] {
+                let mut app = list(vec![summary(1)], assistant);
+                sorted_by(&mut app, SortColumn::Title);
+                let mut gone = [None; GIVE_WAY.len()];
+                for width in (30..=160u16).rev() {
+                    let screen = lines(&app, width);
+                    let header = screen.iter().find(|l| l.contains("Pull request")).unwrap();
+                    let row = screen.iter().find(|l| l.contains('▌')).unwrap();
+                    assert!(row.contains("acme/api#1"), "{width}: {row}");
+                    assert!(header.contains(" Title "), "{width}: {header}");
+                    assert_eq!(header.contains(" AI "), assistant, "{width}: {header}");
+                    // While a column that gives way is shown, the title
+                    // has its room: from its label to the next one's.
+                    let title = header.find(" Title ").unwrap() + 1;
+                    let next = GIVE_WAY.iter().filter_map(|label| header.find(label)).min();
+                    if let Some(next) = next {
+                        let room = header[title..next].chars().count() - 2;
+                        assert!(room >= 24, "{width}: {room}: {header}");
+                    }
+                    // The widest width each column is missing at.
+                    for (label, gone) in GIVE_WAY.iter().zip(&mut gone) {
+                        if gone.is_none() && !header.contains(label) {
+                            *gone = Some(width);
+                        }
+                    }
+                }
+                let gone = gone.map(Option::unwrap);
+                assert!(gone.is_sorted_by(|a, b| a > b), "{assistant}: {gone:?}");
+                assert!(gone[0] < 160, "all fit at 160: {gone:?}");
+            }
+        }
+
+        #[test]
+        fn the_sorted_column_stays() {
+            for (column, label) in [
+                (SortColumn::Author, "Author"),
+                (SortColumn::Changes, "Changes"),
+                (SortColumn::Ci, "CI"),
+                (SortColumn::Review, "Review"),
+                (SortColumn::Age, "Age"),
+            ] {
+                let mut app = list(vec![summary(1)], false);
+                sorted_by(&mut app, column);
+                let sorted = format!("{label} {}", arrow(SortDirection::Ascending));
+                for width in 40..=120 {
+                    let header = header(&app, width);
+                    assert!(header.contains(&sorted), "{width}: {header}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_name_column_is_as_wide_as_its_longest_name() {
+            // 28 characters, the most the column takes.
+            let mut long = summary(2);
+            long.id =
+                PullRequestRef::new("acme-corp/payments-api".parse().unwrap(), 12345).unwrap();
+            let app = list(vec![long], false);
+            let row = first_row(&app, 80);
+            assert!(row.contains("acme-corp/payments-api#12345"), "{row}");
+
+            // A short name leaves the rest to the title: the column is as
+            // wide as its header, "Pull request" and the sort's arrow.
+            let app = list(vec![summary(1)], false);
+            let row = first_row(&app, 120);
+            let title = row.find("PR 1").unwrap();
+            let name = row.find("acme/api#1").unwrap();
+            assert!(title - name <= "Pull request ▲".len() + 2, "{row}");
+        }
+
+        #[test]
+        fn the_search_marks_the_name_at_80_columns() {
+            let mut app = list(vec![summary(1), summary(2)], false);
+            press(&mut app, KeyCode::Char('/'));
+            for c in "api#2".chars() {
+                press(&mut app, KeyCode::Char(c));
+            }
+            let buffer = buffer(&app, 80);
+            let row = first_row(&app, 80);
+            let at = row.find("api#2").unwrap();
+            let x = u16::try_from(row[..at].chars().count()).unwrap();
+            let y = (0..buffer.area.height)
+                .find(|&y| (0..80).any(|x| buffer[(x, y)].symbol() == "▌"))
+                .unwrap();
+            assert_eq!(buffer[(x, y)].bg, Color::Yellow, "{row}");
         }
     }
 }
