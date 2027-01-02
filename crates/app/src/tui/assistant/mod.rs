@@ -135,18 +135,19 @@ pub fn mark(app: &App, id: &PullRequestRef) -> Option<Mark> {
     }
 }
 
-/// The conversations waiting for the reviewer, whose pull requests `shown`
-/// leaves out: the PR list has no row to carry their marks. A running turn
+/// The conversations waiting for the reviewer, whose pull requests
+/// `in_view` leaves out: the PR list has no row in view to carry their
+/// marks. A running turn
 /// isn't waiting. The most pressing first: at the cap, then failed, then
 /// new.
 pub fn unlisted(
     app: &App,
-    shown: impl Fn(&PullRequestRef) -> bool,
+    in_view: impl Fn(&PullRequestRef) -> bool,
 ) -> Vec<(&PullRequestRef, Mark)> {
     let mut waiting: Vec<_> = app
         .conversations
         .keys()
-        .filter(|id| !shown(id))
+        .filter(|id| !in_view(id))
         .filter_map(|id| Some((id, mark(app, id)?)))
         .filter(|&(_, mark)| mark != Mark::Working)
         .collect();

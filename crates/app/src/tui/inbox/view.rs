@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use jiff::Timestamp;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -136,9 +138,6 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
     let mut block = Block::bordered()
         .title(title)
         .border_style(Style::new().dark_gray());
-    if let Some(note) = unlisted_note(app, tab, room) {
-        block = block.title(note.right_aligned());
-    }
     if let Some(note) = completeness_note(tab) {
         block = block.title_bottom(note);
     }
@@ -151,6 +150,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
                 .block(block),
             area,
         );
+        draw_unlisted(frame, area, app, tab, 0..0, room);
         return;
     }
 
@@ -213,6 +213,34 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
         .highlight_symbol("▌");
     let mut state = TableState::default().with_selected(Some(tab.selected));
     frame.render_stateful_widget(table, area, &mut state);
+    // Drawing scrolled the table to the selected row. Below the border
+    // and the header, one line a row.
+    let in_view = usize::from(area.height.saturating_sub(3));
+    let rows = state.offset()..state.offset() + in_view;
+    draw_unlisted(frame, area, app, tab, rows, room);
+}
+
+/// The assistant's marks with no row in view, on the right of the list's
+/// top border, as a right-aligned title would sit.
+fn draw_unlisted(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    tab: &InboxTab,
+    rows: Range<usize>,
+    room: usize,
+) {
+    let Some(note) = unlisted_note(app, tab, rows, room) else {
+        return;
+    };
+    let width = u16::try_from(note.width()).unwrap_or(u16::MAX);
+    let at = Rect {
+        x: area.right().saturating_sub(width + 1),
+        y: area.y,
+        width,
+        height: 1,
+    };
+    frame.render_widget(note, at.intersection(area));
 }
 
 /// Says when the list doesn't show every match, and why.
@@ -310,16 +338,28 @@ fn mark_span(app: &App, mark: Mark) -> Span<'static> {
     }
 }
 
-/// The assistant's marks that have no row on screen, as the AI column
-/// would show them: the pull request by name when there is one, else how
-/// many, with the most pressing mark. Shorter when `room` is too narrow,
-/// and left out when even that doesn't fit.
-fn unlisted_note(app: &App, tab: &InboxTab, room: usize) -> Option<Line<'static>> {
-    let waiting = assistant::unlisted(app, |id| tab.shown().any(|pr| pr.id == *id));
+/// The assistant's marks whose pull requests have no row in view (`rows`,
+/// of those the search shows), as the AI column would show them: the most
+/// pressing mark, and its pull request by name with how many more. Only
+/// how many when `room` is too narrow, and left out when even that doesn't
+/// fit.
+fn unlisted_note(
+    app: &App,
+    tab: &InboxTab,
+    rows: Range<usize>,
+    room: usize,
+) -> Option<Line<'static>> {
+    let in_view = |id: &PullRequestRef| {
+        tab.shown()
+            .skip(rows.start)
+            .take(rows.len())
+            .any(|pr| pr.id == *id)
+    };
+    let waiting = assistant::unlisted(app, in_view);
     let &(first, mark) = waiting.first()?;
     let long = match waiting.len() {
         1 => first.to_string(),
-        n => format!("{n} not in this list"),
+        n => format!("{first} +{}", n - 1),
     };
     [long, waiting.len().to_string()]
         .into_iter()
@@ -1060,7 +1100,7 @@ mod tests {
             ask_about(&mut app, 8);
             event(&mut app, 8, AgentEvent::Failed("it stopped".into()));
             let top8 = top(&app, 120);
-            assert!(top8.contains(" AI ✗ 2 not in this list "), "{top8}");
+            assert!(top8.contains(" AI ✗ acme/api#8 +1 "), "{top8}");
 
             ask_about(&mut app, 9);
             event(
@@ -1074,7 +1114,10 @@ mod tests {
             };
             event(&mut app, 9, capped);
             let top9 = top(&app, 120);
-            assert!(top9.contains(" AI ■ 3 not in this list "), "{top9}");
+            assert!(top9.contains(" AI ■ acme/api#9 +2 "), "{top9}");
+            // Narrower, only how many.
+            let short = top(&app, 40);
+            assert!(short.contains(" AI ■ 3 "), "{short}");
         }
 
         #[test]
@@ -1088,6 +1131,22 @@ mod tests {
             }
             let top = top(&app, 120);
             assert!(top.contains(" AI ● acme/api#1 "), "{top}");
+        }
+
+        #[test]
+        fn a_row_out_of_view_counts() {
+            let numbers: Vec<u64> = (1..=30).collect();
+            let mut app = list(&numbers);
+            ask_about(&mut app, 1);
+            finished(&mut app, 1);
+            // The newest are first, and the cursor at the top: #1 is the
+            // last row, below the frame's end.
+            let top1 = top(&app, 120);
+            assert!(top1.contains(" AI ● acme/api#1 "), "{top1}");
+            // At the end, the row is in view, with its mark.
+            press(&mut app, KeyCode::Char('G'));
+            let end = top(&app, 120);
+            assert!(!end.contains(" AI "), "{end}");
         }
 
         #[test]
