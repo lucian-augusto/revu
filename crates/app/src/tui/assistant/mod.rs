@@ -162,6 +162,37 @@ pub fn mark(app: &App, id: &PullRequestRef) -> Option<Mark> {
     }
 }
 
+/// The conversations waiting for the reviewer, whose pull requests
+/// `in_view` leaves out: the PR list has no row in view to carry their
+/// marks. A running turn
+/// isn't waiting. The most pressing first: at the cap, then failed, then
+/// new.
+pub fn unlisted(
+    app: &App,
+    in_view: impl Fn(&PullRequestRef) -> bool,
+) -> Vec<(&PullRequestRef, Mark)> {
+    let mut waiting: Vec<_> = app
+        .conversations
+        .keys()
+        .filter(|id| !in_view(id))
+        .filter_map(|id| Some((id, mark(app, id)?)))
+        .filter(|&(_, mark)| mark != Mark::Working)
+        .collect();
+    waiting.sort_by_key(|&(id, mark)| (pressing(mark), id));
+    waiting
+}
+
+/// How soon a mark wants the reviewer: lower first. A turn at the cap waits
+/// for their word; a failed one has nothing to show.
+fn pressing(mark: Mark) -> u8 {
+    match mark {
+        Mark::AtTheCap => 0,
+        Mark::Failed => 1,
+        Mark::Done => 2,
+        Mark::Working => 3,
+    }
+}
+
 /// Whether the turn stopped at the spending limit and its tab asks whether
 /// to go on: only in a session that can be continued.
 fn waits_at_the_cap(conversation: &Conversation) -> bool {
