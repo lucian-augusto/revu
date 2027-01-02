@@ -352,9 +352,11 @@ fn files_an_agent_may_load_as_instructions_are_left_out() {
             file("sub/.MCP.json", 1),
             // As a disk that ignores case sees them: `ſ` is `s`.
             file("a/.mcp.j\u{17f}on", 1),
-            // Devin's. It runs the commands set in a `.devin` folder.
+            // Devin's. It runs the commands set in the first two folders.
             file(".devin/hooks.v1.json", 1),
             file("pkg/.Devin/config.json", 1),
+            file(".cognition/hooks.v1.json", 1),
+            file("pkg/.Cognition/config.json", 1),
             file(".agents/skills/review/SKILL.md", 1),
             file("pkg/.Agents/agents/helper.md", 1),
             file("AGENTS.md", 1),
@@ -368,6 +370,7 @@ fn files_an_agent_may_load_as_instructions_are_left_out() {
             file("docs/claude/notes.md", 1),
             file("devin/agents.rs", 1),
             file("agents/skills/list.md", 1),
+            file("cognition/hooks.v1.json", 1),
             file(".github/workflows/ci.yml", 1),
         ]),
         &CopyLimits::default(),
@@ -380,11 +383,12 @@ fn files_an_agent_may_load_as_instructions_are_left_out() {
             "docs/claude/notes.md",
             "devin/agents.rs",
             "agents/skills/list.md",
+            "cognition/hooks.v1.json",
             ".github/workflows/ci.yml"
         ]
     );
     assert!(plan.left_out.iter().all(|l| l.why == Left::AgentConfig));
-    assert_eq!(plan.left_out.len(), 17);
+    assert_eq!(plan.left_out.len(), 19);
 }
 
 #[test]
