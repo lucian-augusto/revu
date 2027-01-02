@@ -16,7 +16,7 @@ use super::InboxTab;
 use super::sort_menu::arrow;
 use crate::tui::app::{App, LoadState};
 use crate::tui::assistant::{self, Mark};
-use crate::tui::search::{self, Needle, Search, marked};
+use crate::tui::search::{self, FOUND, Needle, Search, marked};
 use crate::tui::view::format::{self, plain};
 use crate::tui::view::{ACCENT, spinner};
 
@@ -327,6 +327,9 @@ const TITLE_FLOOR: u16 = 8;
 const COLUMN_SPACING: u16 = 2;
 /// The most the author column takes; longer ones are cut.
 const AUTHOR_MAX: usize = 16;
+/// The most a name counts for while the columns are chosen, so one long
+/// name doesn't cost every row its CI; it gets more once they are.
+const NAME_ROOM: u16 = 28;
 
 /// The columns that fit `width`, each with its width: the name and author
 /// as wide as the longest shown (and their header), the title what's left.
@@ -366,8 +369,9 @@ fn columns(
     let wanted = |column: Column| {
         column.sort() == Some(sort) || (column == Column::Author && matches_author)
     };
+    let chosen_name = whole_name.min(NAME_ROOM).max(least_name);
     let width_of = |column: Column, title: u16| match column {
-        Column::Name => whole_name,
+        Column::Name => chosen_name,
         Column::Assistant => 2,
         Column::Title => title,
         Column::Author => author,
@@ -417,10 +421,12 @@ fn columns(
         }
         shown.retain(|&c| c != column);
     }
-    // Then the name's middle, for the title's floor.
-    let others = needs(&shown, TITLE_FLOOR) - whole_name;
+    // The name gets what the title's room leaves, whole if it fits; or
+    // loses its middle, for the title's floor.
+    let others = |title: u16| needs(&shown, title) - chosen_name;
     let name = width
-        .saturating_sub(others)
+        .saturating_sub(others(TITLE_ROOM))
+        .max(chosen_name.min(width.saturating_sub(others(TITLE_FLOOR))))
         .clamp(least_name.min(whole_name), whole_name);
     shown
         .into_iter()
@@ -436,15 +442,42 @@ fn columns(
 }
 
 /// A pull request's name in `width` columns: whole if it fits, else its
-/// start and its number, the middle left out.
-fn shortened(name: &str, width: usize) -> String {
+/// start and its number, the middle left out; with where the middle was.
+fn shortened(name: &str, width: usize) -> (String, Option<Range<usize>>) {
     if name.width() <= width {
-        return name.to_owned();
+        return (name.to_owned(), None);
     }
-    let number = name.rfind('#').map_or("", |at| &name[at..]);
+    let number = name.rfind('#').map_or(name.len(), |at| at);
     // Names are ASCII, checked when parsed: a byte is a column.
-    let start = width.saturating_sub(number.len() + 1);
-    format!("{}…{number}", &name[..start.min(name.len())])
+    let start = width.saturating_sub(name.len() - number + 1).min(number);
+    let shown = format!("{}…{}", &name[..start], &name[number..]);
+    (shown, Some(start..number))
+}
+
+/// A pull request's name in `width` columns, with what `needle` finds in
+/// the whole name marked: on the `…` where it falls in the middle left out.
+fn marked_name(name: &str, width: usize, needle: Option<&Needle>, style: Style) -> Line<'static> {
+    let (shown, cut) = shortened(name, width);
+    let found = needle
+        .map(|needle| needle.find_in(name))
+        .unwrap_or_default();
+    let hit = |of: &Range<usize>| found.iter().any(|f| f.start < of.end && of.start < f.end);
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut at = 0;
+    for c in shown.chars() {
+        // Only the cut is `…`: names are ASCII.
+        let of = match &cut {
+            Some(cut) if c == '…' => cut.clone(),
+            _ => at..at + 1,
+        };
+        at = of.end;
+        let style = if hit(&of) { FOUND } else { style };
+        match spans.last_mut() {
+            Some(last) if last.style == style => last.content.to_mut().push(c),
+            _ => spans.push(Span::styled(c.to_string(), style)),
+        }
+    }
+    Line::from(spans)
 }
 
 /// One column of a row; the name in `name_width` columns.
@@ -456,10 +489,12 @@ fn cell(
     needle: Option<&Needle>,
 ) -> Cell<'static> {
     match column {
-        Column::Name => {
-            let name = shortened(&pr.id.to_string(), usize::from(name_width));
-            Cell::from(marked(name, needle, Style::new().fg(ACCENT)))
-        }
+        Column::Name => Cell::from(marked_name(
+            &pr.id.to_string(),
+            usize::from(name_width),
+            needle,
+            Style::new().fg(ACCENT),
+        )),
         Column::Assistant => assistant_cell(app, &pr.id),
         Column::Title if pr.is_draft => {
             let mut line = marked(plain(&pr.title), needle, Style::new().dark_gray());
@@ -1511,7 +1546,7 @@ mod tests {
 
         #[test]
         fn a_name_column_is_as_wide_as_its_longest_name() {
-            // 28 characters, the most the column takes.
+            // 28 characters: whole at 80 columns.
             let mut long = summary(2);
             long.id =
                 PullRequestRef::new("acme-corp/payments-api".parse().unwrap(), 12345).unwrap();
@@ -1639,13 +1674,80 @@ mod tests {
                                 assert!(fixed + gaps + TITLE_FLOOR <= room, "{at}: {columns:?}");
                             }
                             let width = usize::from(name.unwrap());
-                            let name = shortened(&whole, width);
+                            let (name, _) = shortened(&whole, width);
                             assert!(name.ends_with(&tail), "{at}: {name}");
                             assert!(name.chars().count() <= width, "{at}: {name} in {width}");
                         }
                     }
                 }
             }
+        }
+
+        #[test]
+        fn one_long_name_doesnt_cost_the_list_its_ci_column() {
+            let mut long = summary(2);
+            long.id = PullRequestRef::new(
+                "kubernetes-sigs/cluster-api-provider-aws".parse().unwrap(),
+                5123,
+            )
+            .unwrap();
+            let app = list(vec![summary(1), long], false);
+            let header = header(&app, 80);
+            assert!(header.contains("CI"), "{header}");
+            let screen = lines(&app, 80);
+            let rows = screen.join("\n");
+            assert!(rows.contains("acme/api#1 "), "{rows}");
+            assert!(rows.contains("kubernetes-sigs/cluster-api"), "{rows}");
+            assert!(rows.contains("…#5123"), "{rows}");
+        }
+
+        #[test]
+        fn a_search_in_a_names_hidden_middle_marks_the_cut() {
+            let mut long = summary(1);
+            long.id = PullRequestRef::new(
+                "kubernetes-sigs/cluster-api-provider-aws".parse().unwrap(),
+                5123,
+            )
+            .unwrap();
+            let mut app = list(vec![long], false);
+            press(&mut app, KeyCode::Char('/'));
+            for c in "provider".chars() {
+                press(&mut app, KeyCode::Char(c));
+            }
+            let buffer = buffer(&app, 50);
+            let y = (0..buffer.area.height)
+                .find(|&y| (0..50).any(|x| buffer[(x, y)].symbol() == "▌"))
+                .unwrap();
+            let cut = (0..50).find(|&x| buffer[(x, y)].symbol() == "…").unwrap();
+            assert_eq!(buffer[(cut, y)].bg, Color::Yellow);
+            // What's shown of it isn't matched.
+            assert_ne!(buffer[(cut - 1, y)].bg, Color::Yellow);
+            assert_ne!(buffer[(cut + 1, y)].bg, Color::Yellow);
+        }
+
+        #[test]
+        fn a_match_across_the_cut_marks_both_sides() {
+            let mut long = summary(1);
+            long.id = PullRequestRef::new(
+                "kubernetes-sigs/cluster-api-provider-aws".parse().unwrap(),
+                5123,
+            )
+            .unwrap();
+            let mut app = list(vec![long], false);
+            press(&mut app, KeyCode::Char('/'));
+            for c in "aws#51".chars() {
+                press(&mut app, KeyCode::Char(c));
+            }
+            let buffer = buffer(&app, 50);
+            let y = (0..buffer.area.height)
+                .find(|&y| (0..50).any(|x| buffer[(x, y)].symbol() == "▌"))
+                .unwrap();
+            let cut = (0..50).find(|&x| buffer[(x, y)].symbol() == "…").unwrap();
+            // "aws" is cut out, "#51" shown.
+            for x in cut..cut + 4 {
+                assert_eq!(buffer[(x, y)].bg, Color::Yellow, "{x}");
+            }
+            assert_ne!(buffer[(cut + 4, y)].bg, Color::Yellow);
         }
 
         #[test]
