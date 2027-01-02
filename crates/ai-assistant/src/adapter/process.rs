@@ -53,6 +53,9 @@ const EXIT_GRACE: Duration = Duration::from_secs(5);
 /// How long the end of its output is waited for once it has stopped:
 /// something it started may hold it open.
 const OUTPUT_WAIT: Duration = Duration::from_secs(1);
+/// And then, once what it started is killed too: what left its group isn't,
+/// and may hold the output open for good.
+const LAST_WAIT: Duration = Duration::from_secs(3);
 
 /// Usual places of secrets in the home folder, denied to every agent by
 /// name, though its lock-down already keeps reads in its own folder.
@@ -327,7 +330,7 @@ impl Program {
     async fn watch(&self, program: &mut Running, read: impl Future<Output = Option<Stop>>) -> Stop {
         let stderr = program.child.stderr.take();
         let stderr = stderr.map(|stderr| tokio::spawn(tail(stderr)));
-        match program.ends(read).await {
+        match program.ends(read).await.flatten() {
             Some(Stop::Finished(event)) => {
                 // Let it exit on its own first: it may still be saving.
                 let _ = timeout(EXIT_GRACE, program.child.wait()).await;
@@ -373,7 +376,8 @@ pub struct Running {
 impl Running {
     /// Kill it if it still runs, and what it started, and wait for it. The
     /// group goes first: until its leader is waited for, no other program
-    /// can get its id.
+    /// can get its id. (One that ended by itself has been waited for: if it
+    /// left nothing in its group, the id could in theory be another's.)
     async fn stop(&mut self) {
         self.group.kill();
         if let Ok(None) = self.child.try_wait() {
@@ -381,29 +385,36 @@ impl Running {
         }
     }
 
-    /// What `read` says of its output. Once the program is gone, something
-    /// it started may still hold the output open: killed after a moment, so
-    /// that `read` gets to its end.
-    async fn ends(&mut self, read: impl Future<Output = Option<Stop>>) -> Option<Stop> {
+    /// What `read` says of its output, `None` if that never ends. Once the
+    /// program is gone, something it started may still hold the output
+    /// open: killed after a moment, so that `read` gets to its end. What the
+    /// kill doesn't reach isn't waited for much longer.
+    async fn ends<T>(&mut self, read: impl Future<Output = T>) -> Option<T> {
         let mut read = pin!(read);
         tokio::select! {
-            ended = &mut read => return ended,
+            ended = &mut read => return Some(ended),
             _ = self.child.wait() => {}
         }
         if let Ok(ended) = timeout(OUTPUT_WAIT, &mut read).await {
-            return ended;
+            return Some(ended);
         }
         self.group.kill();
-        read.await
+        timeout(LAST_WAIT, read).await.ok()
     }
 
     /// All it prints, once it's done.
-    async fn output(self) -> io::Result<Output> {
-        let Self {
-            group: _group,
-            child,
-        } = self;
-        child.wait_with_output().await
+    async fn output(mut self) -> io::Result<Output> {
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let (out, err) = (self.child.stdout.take(), self.child.stderr.take());
+        let read =
+            async { tokio::try_join!(read_all(out, &mut stdout), read_all(err, &mut stderr)) };
+        // If that never ends, the program is gone: what came is all it said.
+        self.ends(read).await.transpose()?;
+        Ok(Output {
+            status: self.child.wait().await?,
+            stdout,
+            stderr,
+        })
     }
 }
 
@@ -462,6 +473,18 @@ pub async fn next_line(reader: &mut (impl AsyncBufRead + Unpin)) -> io::Result<O
             return Ok(Some(line));
         }
     }
+}
+
+/// Everything from a stream, until its end. `into` keeps what came even if
+/// this is dropped before.
+async fn read_all(
+    from: Option<impl tokio::io::AsyncRead + Unpin>,
+    into: &mut Vec<u8>,
+) -> io::Result<()> {
+    if let Some(mut from) = from {
+        while from.read_buf(into).await? > 0 {}
+    }
+    Ok(())
 }
 
 /// The last [`STDERR_TAIL_BYTES`] of a stream, as text.
@@ -651,6 +674,27 @@ mod tests {
         runtime().block_on(helped.helper_goes("revu quit"));
     }
 
+    /// Follow `running`, reading its output: why it failed, and whether the
+    /// output came to its end.
+    #[cfg(unix)]
+    async fn failure(
+        helped: &Helped,
+        running: Running,
+        mut stdout: BufReader<ChildStdout>,
+    ) -> (String, bool) {
+        let mut ended = false;
+        let read = async {
+            while let Ok(Some(_)) = next_line(&mut stdout).await {}
+            ended = true;
+            None
+        };
+        let (tx, _rx) = mpsc::channel(1);
+        match helped.program.follow(running, PATIENCE, &tx, read).await {
+            Stop::Ended(AgentEvent::Failed(why)) => (why, ended),
+            _ => panic!("not explained"),
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_helper_that_holds_the_output_doesnt_hold_the_turn() {
@@ -658,22 +702,49 @@ mod tests {
         // only its errors, which say why it stopped.
         for output in ["", ">/dev/null"] {
             let helped = Helped::new(output, "echo last words >&2; exit 3");
-            let (running, mut stdout) = helped.start().await;
-            let read = async {
-                while let Ok(Some(_)) = next_line(&mut stdout).await {}
-                None
-            };
-            let (tx, _rx) = mpsc::channel(1);
-            let started = Instant::now();
-            let stop = helped.program.follow(running, PATIENCE, &tx, read).await;
-            let took = started.elapsed();
-            assert!(took < PATIENCE / 2, "{output:?}: {took:?}");
-            let Stop::Ended(AgentEvent::Failed(why)) = stop else {
-                panic!("{output:?}: not explained");
-            };
+            let (running, stdout) = helped.start().await;
+            let (why, ended) = failure(&helped, running, stdout).await;
+            assert!(ended, "{output:?}: the helper still held it");
             let all = "(exit status: 3): last words";
             assert!(why.ends_with(all), "{output:?}: {why}");
             helped.helper_goes("its program left").await;
+        }
+
+        // Nor the page of options.
+        let helped = Helped::new("", "");
+        let (dir, env) = (helped.script.dir.path(), helped.env());
+        let check = timeout(PATIENCE, helped.program.check(dir, &env)).await;
+        check.expect("its output isn't waited for").unwrap();
+        helped.helper_goes("its options printed").await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_helper_that_left_the_group_doesnt_hold_the_turn_either() {
+        let (followed, listed) = (Helped::new("", "exit 3"), Helped::new("", "exit 3"));
+        // As after `setsid`, and on Windows: the kill doesn't reach it.
+        let (mut running, stdout) = followed.start().await;
+        running.group.0 = None;
+        let mut command = listed
+            .program
+            .command(listed.script.dir.path(), &listed.env());
+        let mut options = listed.program.spawn(&mut command).unwrap();
+        options.group.0 = None;
+
+        let ((why, ended), options) = tokio::join!(
+            failure(&followed, running, stdout),
+            timeout(PATIENCE, options.output()),
+        );
+        assert!(why.ends_with("(exit status: 3)"), "{why}");
+        assert!(!ended, "nothing ended its output");
+        let options = options.expect("its output isn't waited for").unwrap();
+        assert_eq!(options.status.code(), Some(3));
+        assert_eq!(options.stdout, b"ready\n", "all it said");
+        for helped in [followed, listed] {
+            assert!(!helped.script.is_gone_as("helper"), "it held the output");
+            let helper = helped.script.log("helper");
+            let mut kill = std::process::Command::new("kill");
+            assert!(kill.arg(helper.trim()).status().unwrap().success());
         }
     }
 }

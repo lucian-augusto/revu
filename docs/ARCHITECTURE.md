@@ -297,7 +297,8 @@ The first adapter is **Claude Code headless**: `claude -p --output-format stream
 - Stdout JSON lines are mapped to `AgentEvent`s. When the UI cancels (drops the stream), the child process is killed.
   However a turn ends, and as revu quits, what the agent's program started is killed with it: each program leads a
   process group of its own. This cleans up, it doesn't contain: what leaves the group on purpose (`setsid`) goes on. On
-  Windows only the program itself is killed.
+  Windows only the program itself is killed. Neither can hold up a turn: once the program is gone, revu waits for the
+  end of its output for a few seconds at most.
 
 Later, another adapter could call the Claude Messages API directly over raw HTTP,
 because Rust has no official SDK. That would be a new adapter behind the same port.
