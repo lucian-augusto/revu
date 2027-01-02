@@ -401,9 +401,9 @@ no second, weaker setup.
     two) are left to the disk, which alone knows its rules: each file is created only if it isn't there.
   - instructions or settings an agent may load from the folders it reads, at any depth and in any case (folded too:
     `.mcp.jſon`). Claude Code's are `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json` and anything in a `.claude` folder;
-    Devin's are `AGENTS.md`, `AGENTS.local.md`, `AGENT.md`, `.windsurfrules`, and anything in a `.agents` folder or in a
-    `.devin` one, whose commands it runs (§7.2). The copy is the same whichever agent gets it. There they'd be the PR
-    author's instructions to the agent; the diff still shows any change to them.
+    Devin's are `AGENTS.md`, `AGENTS.local.md`, `AGENT.md`, `.windsurfrules`, and anything in a `.agents`, `.devin` or
+    `.cognition` folder; it runs the commands set in the last two (§7.2). The copy is the same whichever agent gets it.
+    There they'd be the PR author's instructions to the agent; the diff still shows any change to them.
   Links and submodules are listed, never copied. A file over the limit for one file (1 MiB by default), past the
   limit for all (50 MB), or binary (a NUL in its first 8,000 bytes) is left out and listed; the copy goes on.
   Binaries are found only once read and don't count against the total: up to twice the total is read, and the
@@ -557,7 +557,8 @@ their Devin account: a personal `AGENTS.md` doesn't belong in a review. What the
 - **No project's settings either.** `devin` looks for a project from where it runs up to the nearest `.git`. As a
   session opens, it runs the commands set in the `.devin` folders on that path (hooks, MCP servers) without asking, and
   takes their rules and skills (seen). Its workspace trust setting doesn't stop `devin acp` from doing so (seen), and no
-  other option was found that does. So revu leaves it none to find:
+  other option was found that does. A `.cognition` folder is the same by another name, which its docs leave out: the
+  commands in it run too (seen), so what follows is about both. So revu leaves it none to find:
   - The session's folder has an empty `.git`, where the search ends. Without it, the search reaches the temporary
     folder, which on Linux every user of the machine can write to.
   - With a checkout (4e), the copy holds the pull request's files, so its author could add a `.devin`. The copy is in
@@ -571,10 +572,12 @@ their Devin account: a personal `AGENTS.md` doesn't belong in a review. What the
   can't turn them back on (seen). They are the standard rules (`AGENTS.md` and its variants, `.windsurfrules`) and what
   Claude Code, Cursor, Windsurf, Copilot, Codex, Kiro, OpenCode and Zed keep in a project. The copy leaves out the
   standard rules too, should a later `devin` take them anyway.
-- **`.agents`**, a folder tools share, is the only one besides `.devin` that no setting turns off. With every source its
-  docs name planted where it runs, and revu's settings, `devin` 3000.18.13 took from those two alone: skills and
-  subagents from `.agents` (seen). The agent's tools for both are off, so they'd do nothing there, but the copy leaves
-  the folder out all the same.
+- **`.agents`**, a folder tools share, is the only other one that no setting turns off: `devin` takes skills and subagents
+  from it (seen). The agent's tools for both are off, so they'd do nothing there, but the copy leaves the folder out all
+  the same.
+- **No other such folder was found.** As its docs leave one out, every path that `devin` 3000.18.13 looked up as a session
+  opened was logged, offline and with no model. With revu's settings, in the folder it runs in, it looked only for
+  `.devin`, `.cognition`, `.agents`, and for where a repository starts (`.git`, `.jj`).
 - **An organization's plugins** load whatever the reviewer's settings say, by Devin's docs. One can bring what the rest
   of this section keeps out: hooks, which are commands and can approve a tool's use, and MCP servers, which are tools.
   - As a session opens or resumes, `devin` reports the plugins it loaded and what each brings, before its reply. With no
