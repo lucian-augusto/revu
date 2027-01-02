@@ -88,7 +88,7 @@ impl std::hash::Hash for RepoName {
     /// As [`PartialEq`] compares: two spellings of a name hash alike.
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         // `/` is in neither part, so it keeps where the owner ends.
-        for b in folded(&self.owner).chain([b'/']).chain(folded(&self.name)) {
+        for b in folded(&self.owner).chain(*b"/").chain(folded(&self.name)) {
             state.write_u8(b);
         }
     }
