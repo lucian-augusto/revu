@@ -447,7 +447,7 @@ fn shortened(name: &str, width: usize) -> (String, Option<Range<usize>>) {
     if name.width() <= width {
         return (name.to_owned(), None);
     }
-    let number = name.rfind('#').map_or(name.len(), |at| at);
+    let number = name.rfind('#').unwrap_or(name.len());
     // Names are ASCII, checked when parsed: a byte is a column.
     let start = width.saturating_sub(name.len() - number + 1).min(number);
     let shown = format!("{}…{}", &name[..start], &name[number..]);
