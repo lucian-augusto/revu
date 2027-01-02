@@ -166,61 +166,51 @@ pub fn on_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, 
 /// where `c` would put it. The comment goes on the file as GitHub names it
 /// now.
 ///
-/// The path is looked for in ranks, and the first that has files decides:
-/// 1. the files whose old version had this path: a renamed file's former
-///    path, any other file's own (an added file had no old version);
-/// 2. only if none had it, a renamed file named so now;
-/// 3. the same two for the path without `project/`, the agent's copy.
-///
-/// So `a.rs` renamed to `b.rs` and `c.rs` to `a.rs` make `a.rs:3 (old)`
-/// the old `a.rs`, now `b.rs`, and a real `project/` folder goes before the
-/// copy's prefix. Within the rank, a diff that isn't shown stops the look
-/// there, and two files that show the line (a copy of a changed file) are
-/// refused as ambiguous.
+/// The prompt asks for the path the pull request gives the file, its
+/// current one, but the old version may have had another: so the files
+/// that go by the path, now or in the old version, are all looked at, and
+/// those whose diff shows the line kept. One is taken; two (`a.rs` renamed
+/// to `b.rs` and `c.rs` to `a.rs`, both showing the line) are refused as
+/// ambiguous. A diff among them that isn't shown stops the look: the line
+/// may be there. Only if no file goes by the path is it tried without
+/// `project/`, the agent's copy, so a real `project/` folder comes first.
 fn on_old_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, &'static str> {
-    let files = &pull_request.files;
-    let rank = |path: &str| -> Vec<&ChangedFile> {
-        let had: Vec<_> = files.iter().filter(|f| old_path(f) == Some(path)).collect();
-        if !had.is_empty() {
-            return had;
-        }
-        files
+    let by = |path: &str| -> Vec<&ChangedFile> {
+        pull_request
+            .files
             .iter()
-            .filter(|f| f.previous_path.is_some() && f.path == path)
+            .filter(|f| f.path == path || f.previous_path.as_deref() == Some(path))
             .collect()
     };
-    let mut candidates = rank(&place.path);
+    let mut candidates = by(&place.path);
     if candidates.is_empty()
         && let Some(path) = place.path.strip_prefix("project/")
     {
-        candidates = rank(path);
+        candidates = by(path);
     }
     if candidates.is_empty() {
         return Err("not a file this pull request changes");
     }
+    // An added file has no old line, shown or not.
+    let old: Vec<_> = candidates
+        .into_iter()
+        .filter(|f| f.status != FileStatus::Added)
+        .collect();
+    if old.is_empty() {
+        return Err("this file is new: it has no old version");
+    }
     // The line may be in a diff that isn't shown: nothing to choose from.
-    if candidates
-        .iter()
-        .any(|f| !matches!(f.diff, FileDiff::Parsed(_)))
-    {
+    if old.iter().any(|f| !matches!(f.diff, FileDiff::Parsed(_))) {
         return Err("its diff isn't shown here");
     }
-    let mut shown = candidates.iter().filter_map(|f| old_line(f, place));
+    let mut shown = old.iter().filter_map(|f| old_line(f, place));
     match (shown.next(), shown.next()) {
         (Some(anchor), None) => Ok(anchor),
         (Some(_), Some(_)) => Err(
-            "more than one file of this pull request comes from that path: c on the Files tab \
-             comments on the line you mean",
+            "more than one file of this pull request goes by that path, now or before it: c on \
+             the Files tab comments on the line you mean",
         ),
         (None, _) => Err(NOT_ON_THE_DIFF),
-    }
-}
-
-/// The path `file` had in the old version: none for an added file.
-fn old_path(file: &ChangedFile) -> Option<&str> {
-    match file.status {
-        FileStatus::Added => None,
-        _ => Some(file.previous_path.as_deref().unwrap_or(&file.path)),
     }
 }
 
@@ -1008,34 +998,42 @@ mod tests {
     const OLD_8: &str = "@@ -8,1 +8,1 @@\n-x\n+y";
 
     #[test]
-    fn an_old_path_is_the_file_that_had_it_in_the_old_version() {
-        // a.rs renamed to b.rs, and c.rs to a.rs: the old a.rs is b.rs.
+    fn an_old_path_may_be_a_files_current_one_or_its_former_one() {
+        // a.rs renamed to b.rs, and c.rs to a.rs: a.rs names both.
         let swap = |b: revu_pull_requests::domain::ChangedFile, a_patch: &str| {
             let mut pr = with_deleted();
             pr.files.push(b);
             pr.files.push(renamed("c.rs", "a.rs", a_patch));
             pr
         };
+        const AMBIGUOUS: &str = "more than one file of this pull request goes by that path";
         let pr = swap(renamed("a.rs", "b.rs", OLD_3), OLD_3);
-        assert_eq!(
-            on_diff(&pr, &old_place("a.rs", 3)),
-            Ok(on("b.rs", 3, DiffSide::Left))
-        );
-        // c.rs's old version is today's a.rs.
+        let why = on_diff(&pr, &old_place("a.rs", 3)).unwrap_err();
+        assert!(why.starts_with(AMBIGUOUS), "{why}");
+        // Each other path names one file.
         assert_eq!(
             on_diff(&pr, &old_place("c.rs", 3)),
             Ok(on("a.rs", 3, DiffSide::Left))
         );
-        // No file had b.rs: the renamed file named so now.
         assert_eq!(
             on_diff(&pr, &old_place("b.rs", 3)),
             Ok(on("b.rs", 3, DiffSide::Left))
         );
-        // Only today's a.rs shows an old 3, but that was c.rs's.
+        // Only today's a.rs shows an old 3, as the prompt's path names it.
         let pr = swap(renamed("a.rs", "b.rs", OLD_8), OLD_3);
-        let why = on_diff(&pr, &old_place("a.rs", 3)).unwrap_err();
+        assert_eq!(
+            on_diff(&pr, &old_place("a.rs", 3)),
+            Ok(on("a.rs", 3, DiffSide::Left))
+        );
+        // Only b.rs does, as the old version named it.
+        let pr = swap(renamed("a.rs", "b.rs", OLD_3), OLD_8);
+        assert_eq!(
+            on_diff(&pr, &old_place("a.rs", 3)),
+            Ok(on("b.rs", 3, DiffSide::Left))
+        );
+        let why = on_diff(&pr, &old_place("a.rs", 5)).unwrap_err();
         assert!(why.starts_with("not on the diff"), "{why}");
-        // The old a.rs's diff isn't loaded: no other file stands in for it.
+        // b.rs's diff isn't loaded: the line may be there.
         let mut unloaded = renamed("a.rs", "b.rs", OLD_3);
         unloaded.diff = FileDiff::NotLoaded;
         let pr = swap(unloaded, OLD_3);
@@ -1047,6 +1045,25 @@ mod tests {
         assert_eq!(
             on_diff(&pr, &old_place("src/old.rs", 1)),
             Err("its diff isn't shown here")
+        );
+    }
+
+    #[test]
+    fn an_old_line_of_an_added_file_is_refused_as_new() {
+        let mut pr = with_deleted();
+        pr.files.push(changed(
+            "fresh.rs",
+            FileStatus::Added,
+            "@@ -0,0 +1,3 @@\n+a\n+b\n+c",
+        ));
+        assert_eq!(
+            on_diff(&pr, &old_place("fresh.rs", 3)),
+            Err("this file is new: it has no old version")
+        );
+        // As the agent's copy names it.
+        assert_eq!(
+            on_diff(&pr, &old_place("project/fresh.rs", 3)),
+            Err("this file is new: it has no old version")
         );
     }
 
@@ -1079,7 +1096,7 @@ mod tests {
         pr.files.push(copy);
         let why = on_diff(&pr, &old_place("a.rs", 3)).unwrap_err();
         assert!(
-            why.starts_with("more than one file of this pull request comes from that path"),
+            why.starts_with("more than one file of this pull request goes by that path"),
             "{why}"
         );
     }
