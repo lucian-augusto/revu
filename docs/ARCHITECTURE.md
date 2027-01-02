@@ -295,8 +295,9 @@ The first adapter is **Claude Code headless**: `claude -p --output-format stream
 - The session's working directory is always a scratch dir revu made, never the reviewer's clone. With a local
   checkout (4e), revu copies the project as of the PR's head commit into it (see §7.1, *What the agent can run*).
 - Stdout JSON lines are mapped to `AgentEvent`s. When the UI cancels (drops the stream), the child process is killed.
-  However a turn ends, what the agent's program started is killed with it: each program leads a process group of its
-  own. Not on Windows, where only the program itself is.
+  However a turn ends, and as revu quits, what the agent's program started is killed with it: each program leads a
+  process group of its own. This cleans up, it doesn't contain: what leaves the group on purpose (`setsid`) goes on. On
+  Windows only the program itself is killed.
 
 Later, another adapter could call the Claude Messages API directly over raw HTTP,
 because Rust has no official SDK. That would be a new adapter behind the same port.
