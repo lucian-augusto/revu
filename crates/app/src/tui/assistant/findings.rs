@@ -172,7 +172,9 @@ pub fn on_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, 
 /// those whose diff shows the line kept. One is taken; two (`a.rs` renamed
 /// to `b.rs` and `c.rs` to `a.rs`, both showing the line) are refused as
 /// ambiguous. A diff among them that isn't shown stops the look: the line
-/// may be there. Only if no file goes by the path is it tried without
+/// may be there. An added file, and one GitHub shows no lines for (only
+/// renamed, a mode change, or binary), have no old line to show, and are
+/// left out. Only if no file goes by the path is it tried without
 /// `project/`, the agent's copy, so a real `project/` folder comes first.
 fn on_old_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, &'static str> {
     let by = |path: &str| -> Vec<&ChangedFile> {
@@ -199,6 +201,12 @@ fn on_old_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, 
     if old.is_empty() {
         return Err("this file is new: it has no old version");
     }
+    // Nor has a file GitHub shows no lines for: it sends no diff, and the
+    // file would otherwise stop the look as a diff that isn't shown.
+    let old: Vec<_> = old.into_iter().filter(|f| !no_lines(f)).collect();
+    if old.is_empty() {
+        return Err(NO_LINES);
+    }
     // The line may be in a diff that isn't shown: nothing to choose from.
     if old.iter().any(|f| !matches!(f.diff, FileDiff::Parsed(_))) {
         return Err("its diff isn't shown here");
@@ -213,6 +221,16 @@ fn on_old_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, 
         (None, _) => Err(NOT_ON_THE_DIFF),
     }
 }
+
+/// Whether GitHub shows no lines for `file`: it counts none added and none
+/// deleted for a file only renamed or copied, one whose mode changed, and
+/// a binary file, and sends no diff for any of them.
+fn no_lines(file: &ChangedFile) -> bool {
+    file.additions == 0 && file.deletions == 0
+}
+
+const NO_LINES: &str = "GitHub shows no lines for this file (only renamed, a mode change, or \
+                        binary): it can't take a line comment";
 
 /// The first line of `file`'s diff with an old number in `place`, as a
 /// comment's anchor.
@@ -1046,6 +1064,46 @@ mod tests {
             on_diff(&pr, &old_place("src/old.rs", 1)),
             Err("its diff isn't shown here")
         );
+    }
+
+    #[test]
+    fn a_file_github_shows_no_lines_for_blocks_none() {
+        // a.rs renamed to b.rs with no edits: GitHub sends no diff.
+        let mut pure = renamed("a.rs", "b.rs", OLD_3);
+        (pure.additions, pure.deletions) = (0, 0);
+        pure.diff = FileDiff::Unavailable;
+        let mut pr = with_deleted();
+        pr.files.push(pure);
+        assert_eq!(on_diff(&pr, &old_place("a.rs", 3)), Err(NO_LINES));
+        // c.rs renamed to a.rs, with edits: a.rs:3 (old) is its line.
+        pr.files.push(renamed("c.rs", "a.rs", OLD_3));
+        assert_eq!(
+            on_diff(&pr, &old_place("a.rs", 3)),
+            Ok(on("a.rs", 3, DiffSide::Left))
+        );
+        // A file with edits whose diff GitHub didn't send (too large for
+        // the API) still stops the look: the line may be there.
+        let b = pr.files.len() - 2;
+        for (additions, deletions) in [(1, 0), (0, 1)] {
+            pr.files[b].additions = additions;
+            pr.files[b].deletions = deletions;
+            assert_eq!(
+                on_diff(&pr, &old_place("a.rs", 3)),
+                Err("its diff isn't shown here"),
+                "+{additions} -{deletions}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_old_line_of_a_binary_file_is_refused_as_having_no_lines() {
+        // GitHub lists a modified binary as 0 added, 0 deleted, no patch.
+        let mut logo = changed("logo.png", FileStatus::Modified, OLD_3);
+        (logo.additions, logo.deletions) = (0, 0);
+        logo.diff = FileDiff::Unavailable;
+        let mut pr = with_deleted();
+        pr.files.push(logo);
+        assert_eq!(on_diff(&pr, &old_place("logo.png", 3)), Err(NO_LINES));
     }
 
     #[test]
