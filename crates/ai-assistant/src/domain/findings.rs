@@ -33,7 +33,8 @@ pub struct Finding {
     pub places: Vec<Place>,
 }
 
-/// The lines a finding names: `calc.rs:10`, or `calc.rs:1-11`.
+/// The lines a finding names: `calc.rs:10`, or `calc.rs:1-11`, in the
+/// new version of the file, or in the old one with `(old)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
     pub path: String,
@@ -41,15 +42,21 @@ pub struct Place {
     pub line: u32,
     /// The last line: `line` unless it names a range.
     pub last: u32,
+    /// The numbers are the old version's: written `path:line (old)`, as
+    /// the prompt asks for a removed line.
+    pub old: bool,
 }
 
 impl fmt::Display for Place {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.last == self.line {
-            write!(f, "{}:{}", self.path, self.line)
-        } else {
-            write!(f, "{}:{}-{}", self.path, self.line, self.last)
+        write!(f, "{}:{}", self.path, self.line)?;
+        if self.last != self.line {
+            write!(f, "-{}", self.last)?;
         }
+        if self.old {
+            f.write_str(" (old)")?;
+        }
+        Ok(())
     }
 }
 
@@ -242,18 +249,31 @@ fn finish(found: &mut Vec<Finding>, current: Option<(Finding, Vec<String>)>) {
     found.push(finding);
 }
 
+/// What marks a place's numbers as the old version's, inside its code
+/// span or right after it, with or without one space before it.
+const OLD: &str = "(old)";
+
 /// The `path:line` places in `line`'s code spans, added to `into` once
 /// each, up to [`MAX_PLACES`].
 fn places(line: &str, into: &mut Vec<Place>) {
-    // Code spans are the odd parts between backticks.
-    for span in line.split('`').skip(1).step_by(2) {
+    // Code spans are the odd parts between backticks, each followed by the
+    // text after it; a backtick never closed starts none.
+    let parts: Vec<&str> = line.split('`').collect();
+    for pair in parts[1..].chunks_exact(2) {
         if into.len() == MAX_PLACES {
             return;
         }
-        if let Some(place) = place(span)
-            && !into.contains(&place)
-        {
-            into.push(place);
+        let (span, after) = (pair[0], pair[1]);
+        let (span, inside) = match span.strip_suffix(OLD) {
+            Some(rest) => (rest.strip_suffix(' ').unwrap_or(rest), true),
+            None => (span, false),
+        };
+        let right_after = after.strip_prefix(' ').unwrap_or(after).starts_with(OLD);
+        if let Some(mut place) = place(span) {
+            place.old = inside || right_after;
+            if !into.contains(&place) {
+                into.push(place);
+            }
         }
     }
 }
@@ -284,6 +304,7 @@ fn place(span: &str) -> Option<Place> {
         path: path.to_owned(),
         line,
         last,
+        old: false,
     })
 }
 
@@ -331,6 +352,7 @@ mod tests {
             path: path.into(),
             line,
             last: line,
+            old: false,
         };
         // Each once, in order; none from the fenced code.
         assert_eq!(
@@ -455,6 +477,31 @@ mod tests {
             found[0].text,
             "**Finding 1, LOW, x: y.**\n```\n    indented\n```"
         );
+    }
+
+    #[test]
+    fn a_line_of_the_old_version_is_read_either_way() {
+        let text = "**Finding 1, LOW, x: y.**\n\
+            - `a.rs:480` (old), `b.rs:481 (old)`, `c.rs:3(old)`, `d.rs:4`(old).\n\
+            - `e.rs:5-7 (old)`; not: `f.rs:9` (older code), `g.rs:10` (old path), \
+              `h.rs:11 (older)`, `i.rs:12`  (old).\n\
+            - `a.rs:5` and `a.rs:5 (old)` are two places.";
+        let expected = [
+            "a.rs:480 (old)",
+            "b.rs:481 (old)",
+            "c.rs:3 (old)",
+            "d.rs:4 (old)",
+            "e.rs:5-7 (old)",
+            "f.rs:9",
+            "g.rs:10",
+            "i.rs:12",
+            "a.rs:5",
+            "a.rs:5 (old)",
+        ];
+        assert_eq!(read(text)[0].1, expected);
+        let found = &findings(text)[0].places;
+        assert!(found[4].old && (found[4].line, found[4].last) == (5, 7));
+        assert!(!found[5].old && !found[8].old);
     }
 
     #[test]

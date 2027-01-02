@@ -121,7 +121,9 @@ pub fn open(app: &mut App) -> Result<(), String> {
 }
 
 /// Where a comment on `place` attaches: its first line the diff shows, of
-/// the new file (of the old one in a deleted file); why none otherwise.
+/// the new file (of the old one in a deleted file); why none otherwise. A
+/// place in the old version, `(old)`, is looked for only among the removed
+/// lines, and opens a draft only in a deleted file.
 pub fn on_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, &'static str> {
     let named = |path: &str| pull_request.files.iter().find(|f| f.path == path);
     // The agent reads the project's copy under `project/`, and may name its
@@ -139,7 +141,10 @@ pub fn on_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, 
     let removed = |line: &&revu_pull_requests::domain::DiffLine| {
         line.new_line().is_none() && named(line.old_line())
     };
-    if let Some(line) = lines().find(|line| named(line.new_line())) {
+    // An old version's number is never taken as a line of the new file.
+    if !place.old
+        && let Some(line) = lines().find(|line| named(line.new_line()))
+    {
         return Ok(line.anchor(&file.path));
     }
     if file.status == FileStatus::Removed
@@ -761,14 +766,75 @@ mod tests {
         assert_eq!(titles(&mut app), Vec::<String>::new());
     }
 
-    #[test]
-    fn a_place_is_matched_on_the_diff_by_its_range_its_copy_and_a_deleted_file() {
+    /// PR #42's files and a deleted one, `gone.rs`.
+    fn with_deleted() -> revu_pull_requests::domain::PullRequest {
         let mut pr = crate::tui::fixtures::with_files(42);
         pr.files.push(crate::tui::fixtures::file(
             "gone.rs",
             revu_pull_requests::domain::FileStatus::Removed,
             crate::tui::fixtures::parsed("@@ -1,2 +0,0 @@\n-a\n-b"),
         ));
+        pr
+    }
+
+    #[test]
+    fn an_old_line_is_looked_for_only_among_the_removed_ones() {
+        let pr = with_deleted();
+        let at = |path: &str, line, old| {
+            on_diff(
+                &pr,
+                &Place {
+                    path: path.into(),
+                    line,
+                    last: line,
+                    old,
+                },
+            )
+        };
+        // Line 15 of the new file is on the diff; the old file's 15 isn't.
+        assert_eq!(at("src/limits.rs", 15, false), Ok(anchor(15)));
+        let why = at("src/limits.rs", 15, true).unwrap_err();
+        assert!(why.starts_with("not on the diff"), "{why}");
+        // The old file's 13 is a removed line: said so, as for any.
+        let why = at("src/limits.rs", 13, true).unwrap_err();
+        assert!(
+            why.ends_with("c on the Files tab comments on a removed line"),
+            "{why}"
+        );
+        // In a deleted file, it opens on the removed line.
+        let removed = LineAnchor {
+            path: "gone.rs".into(),
+            line: 2,
+            side: DiffSide::Left,
+        };
+        assert_eq!(at("gone.rs", 2, true), Ok(removed));
+    }
+
+    #[test]
+    fn an_old_line_the_new_file_also_shows_opens_no_draft() {
+        let mut app =
+            reviewed("**Finding 1, LOW, here (`src/limits.rs:15` (old)): the old closing brace.**");
+        press(&mut app, KeyCode::Char('f'));
+        press(&mut app, KeyCode::Enter);
+        // One place, off the diff: listed with why, not opened on new line 15.
+        assert!(draft_on(&mut app).is_none());
+        let shown = screen_text(&app);
+        assert!(
+            shown.contains("src/limits.rs:15 (old)  not on the diff"),
+            "{shown}"
+        );
+        press(&mut app, KeyCode::Enter);
+        assert!(draft_on(&mut app).is_none());
+        assert!(
+            status(&app).starts_with("src/limits.rs:15 (old): not on the diff"),
+            "{}",
+            status(&app)
+        );
+    }
+
+    #[test]
+    fn a_place_is_matched_on_the_diff_by_its_range_its_copy_and_a_deleted_file() {
+        let pr = with_deleted();
         let at = |path: &str, line, last| {
             on_diff(
                 &pr,
@@ -776,6 +842,7 @@ mod tests {
                     path: path.into(),
                     line,
                     last,
+                    old: false,
                 },
             )
         };
