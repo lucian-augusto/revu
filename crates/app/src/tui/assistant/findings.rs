@@ -122,10 +122,11 @@ pub fn open(app: &mut App) -> Result<(), String> {
 
 /// Where a comment on `place` attaches: its first line the diff shows, of
 /// the new file; why none otherwise. A place in the old version, `(old)`,
-/// is looked for only among the removed lines, and a comment on one goes on
-/// the old side; so does any line of a deleted file, which has no new side.
-/// A plain number that only a removed line has isn't taken: it could be
-/// either version's.
+/// is looked for only among the old version's numbers, never the new
+/// file's: on a removed line the comment goes on the old side, as on any
+/// line of a deleted file, which has no new side; on an unchanged line, on
+/// the same line's new number, where `c` would put it. A plain number that
+/// only a removed line has isn't taken: it could be either version's.
 pub fn on_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, &'static str> {
     let named = |path: &str| pull_request.files.iter().find(|f| f.path == path);
     // The agent reads the project's copy under `project/`, and may name its
@@ -143,13 +144,17 @@ pub fn on_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, 
     let removed = |line: &&revu_pull_requests::domain::DiffLine| {
         line.new_line().is_none() && named(line.old_line())
     };
-    // An old version's number is never taken as a line of the new file.
-    if !place.old
-        && let Some(line) = lines().find(|line| named(line.new_line()))
-    {
+    if place.old {
+        // An old version's number is never taken as a line of the new file.
+        return lines()
+            .find(|line| named(line.old_line()))
+            .map(|line| line.anchor(&file.path))
+            .ok_or(NOT_ON_THE_DIFF);
+    }
+    if let Some(line) = lines().find(|line| named(line.new_line())) {
         return Ok(line.anchor(&file.path));
     }
-    if (place.old || file.status == FileStatus::Removed)
+    if file.status == FileStatus::Removed
         && let Some(line) = lines().find(removed)
     {
         return Ok(line.anchor(&file.path));
@@ -160,8 +165,10 @@ pub fn on_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, 
              c on the Files tab comments on a removed line",
         );
     }
-    Err("not on the diff: GitHub takes comments only on the lines it shows")
+    Err(NOT_ON_THE_DIFF)
 }
+
+const NOT_ON_THE_DIFF: &str = "not on the diff: GitHub takes comments only on the lines it shows";
 
 /// A key while the list is open.
 pub fn on_key(app: &mut App, key: KeyEvent) {
@@ -808,9 +815,11 @@ mod tests {
             at("src/limits.rs", 13, true),
             Ok(old_side("src/limits.rs", 13))
         );
-        // The old file's 12 is unchanged, so not a removed line: not taken.
-        let why = at("src/limits.rs", 12, true).unwrap_err();
-        assert!(why.starts_with("not on the diff"), "{why}");
+        // The old file's 12 is unchanged, the new file's 12 too: the
+        // comment goes there, where c would put it.
+        assert_eq!(at("src/limits.rs", 12, true), Ok(anchor(12)));
+        // The old 41 is unchanged as the new 42.
+        assert_eq!(at("src/limits.rs", 41, true), Ok(anchor(42)));
         // A plain 40 is only a removed line: it could be either version's.
         let why = at("src/limits.rs", 40, false).unwrap_err();
         assert!(
