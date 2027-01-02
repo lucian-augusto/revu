@@ -557,8 +557,8 @@ their Devin account: a personal `AGENTS.md` doesn't belong in a review. What the
 - **No project's settings either.** `devin` looks for a project from where it runs up to the nearest `.git`. As a
   session opens, it runs the commands set in the `.devin` folders on that path (hooks, MCP servers) without asking, and
   takes their rules and skills (seen). Its workspace trust setting doesn't stop `devin acp` from doing so (seen), and no
-  other option was found that does. A `.cognition` folder is the same by another name, which its docs leave out: the
-  commands in it run too (seen), so what follows is about both. So revu leaves it none to find:
+  other option was found that does. A `.cognition` folder is the same by another name, which its docs leave out: where
+  there's no `.devin`, the commands in it run (seen), so what follows is about both. So revu leaves it none to find:
   - The session's folder has an empty `.git`, where the search ends. Without it, the search reaches the temporary
     folder, which on Linux every user of the machine can write to.
   - With a checkout (4e), the copy holds the pull request's files, so its author could add a `.devin`. The copy is in
