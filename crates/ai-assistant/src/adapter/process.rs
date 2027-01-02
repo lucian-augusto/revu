@@ -130,6 +130,12 @@ fn same_name(kept: &str, name: &OsStr) -> bool {
     }
 }
 
+/// Whether `text` has `word` as a whole: `--tools` isn't in `--tools-file`.
+fn has_word(text: &str, word: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+        .any(|found| found == word)
+}
+
 /// An agent's program, and the options it must have.
 pub struct Program {
     path: PathBuf,
@@ -198,7 +204,7 @@ impl Program {
         self.checked
             .get_or_try_init(|| async {
                 let said = self.output(dir, env, self.help).await?;
-                match self.options.iter().find(|option| !said.contains(**option)) {
+                match self.options.iter().find(|option| !has_word(&said, option)) {
                     None => Ok(()),
                     Some(missing) => Err(AssistError::TooOld {
                         program: self.name(),
@@ -519,6 +525,28 @@ mod tests {
         assert_eq!(same_name("ComSpec", OsStr::new("COMSPEC")), cfg!(windows));
         assert!(same_name("PATH", OsStr::new("PATH")));
         assert!(!same_name("PATH", OsStr::new("PATHS")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_option_like_a_required_one_isnt_it() {
+        use crate::adapter::fake::Script;
+
+        let script = Script::new("agent", |_| {
+            "#!/bin/sh\necho '  --tools-file <path>  --mode[=ask] \"dontAsk\", or'\n".into()
+        });
+        let missing = async |options: &'static [&'static str]| {
+            let program = Program::new(&script.program, &["--help"], options);
+            match program.check(script.dir.path(), &vec![]).await {
+                Ok(()) => None,
+                Err(AssistError::TooOld { missing, .. }) => Some(missing),
+                Err(other) => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(missing(&["--tools-file", "--mode", "dontAsk"]).await, None);
+        for options in [&["--tools"], &["--mod"], &["-file"], &["Ask"]] {
+            assert_eq!(missing(options).await.as_deref(), Some(options[0]));
+        }
     }
 
     #[tokio::test]
