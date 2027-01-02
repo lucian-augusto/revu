@@ -4,7 +4,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 use tempfile::TempDir;
@@ -60,17 +60,20 @@ impl Script {
         self.is_gone_as("pid")
     }
 
-    /// Whether the process logged as `name` is gone.
+    /// Whether the process logged as `name` is gone. It is once it's dead,
+    /// even if nothing has waited for it yet (`Z`).
     pub fn is_gone_as(&self, name: &str) -> bool {
         let pid = self.log(name);
         let pid = pid.trim();
-        !pid.is_empty()
-            && !Command::new("kill")
-                .args(["-0", pid])
-                .stderr(Stdio::null())
-                .status()
-                .unwrap()
-                .success()
+        if pid.is_empty() {
+            return false;
+        }
+        let ps = Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .unwrap();
+        let state = String::from_utf8_lossy(&ps.stdout);
+        matches!(state.trim().chars().next(), None | Some('Z'))
     }
 }
 
