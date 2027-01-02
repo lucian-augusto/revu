@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, is_separator};
 
 use serde_json::json;
 
@@ -146,22 +146,41 @@ fn login(parent: &Env) -> Option<PathBuf> {
         .filter(|login| login.exists())
 }
 
-/// Every path to the login, for the agent to be denied: `devin`'s data, the
-/// session's in `root` and the reviewer's, and the login itself. Each as it
-/// is written and, if that's another path, as it resolves.
-fn paths_to_login(root: &Path, parent: &Env) -> Vec<PathBuf> {
+/// The folder `path` as a rule can name it, for a `/` to follow. It may hold
+/// what a rule takes for a pattern, which Devin's docs give no way to write:
+/// each run of that becomes `*`, any characters there. So the rule may cover
+/// more, not less.
+fn named(path: &Path) -> String {
+    let mut name = String::new();
+    for c in path.to_string_lossy().chars() {
+        let plain = is_separator(c) || !"*?[]{}()!\\\u{fffd}".contains(c);
+        if plain {
+            name.push(c);
+        } else if !name.ends_with('*') {
+            name.push('*');
+        }
+    }
+    name.truncate(name.trim_end_matches(is_separator).len());
+    name
+}
+
+/// The rules against every path to the login: `devin`'s data, the session's
+/// in `root` and the reviewer's, and the login itself. Each as it is written
+/// and, if that's another path, as it resolves.
+fn login_rules(root: &Path, parent: &Env) -> Vec<String> {
     let real = |path: &Path| path.canonicalize().ok();
-    let mut paths: Vec<_> = [Some(root.join("data")), their_data(parent)]
+    let login = login(parent).and_then(|login| real(&login));
+    let mut rules: Vec<_> = [Some(root.join("data")), their_data(parent)]
         .into_iter()
         .flatten()
         .map(|data| data.join("devin"))
         .flat_map(|data| [Some(data.clone()), real(&data)])
         .flatten()
-        .map(|data| data.join("**"))
-        .chain(login(parent).and_then(|login| real(&login)))
+        .map(|data| format!("Read({}/**)", named(&data)))
+        .chain(login.map(|login| format!("Read({})", named(&login))))
         .collect();
-    paths.dedup();
-    paths
+    rules.dedup();
+    rules
 }
 
 /// Whether `devin` can sign in: with a stored login, or a key.
@@ -217,8 +236,9 @@ fn link(_: &Path, _: &Path) -> io::Result<()> {
 ///   can, wherever it is, without asking (seen live).
 /// - commands, edits, fetches, searches and MCP are denied, and their tools
 ///   turned off; so are the usual places of secrets in the reviewer's home
-///   folder and every path to their login, by name, though revu already
-///   refuses reads outside [`WORK`].
+///   folder, every path to their login, and `/proc`, where Linux shows the
+///   environment and so a key. By name, though revu already refuses reads
+///   outside [`WORK`].
 /// - nothing is imported from other tools or from the Devin account, and
 ///   `devin` doesn't update itself while it works on a pull request.
 fn settings(root: &Path, parent: &Env) -> String {
@@ -232,13 +252,13 @@ fn settings(root: &Path, parent: &Env) -> String {
         "Exec(*)",
         "Fetch(*)",
         "Write(/**)",
+        "Read(/proc/**)",
     ]
     .map(str::to_owned);
     let secrets = folder(parent, "HOME")
         .into_iter()
-        .flat_map(|home| SECRETS.map(|place| home.join(place)))
-        .chain(paths_to_login(root, parent))
-        .map(|place| format!("Read({})", place.display()));
+        .flat_map(|home| SECRETS.map(|place| format!("Read({}/{place})", named(&home))))
+        .chain(login_rules(root, parent));
     let imports: serde_json::Map<_, _> = [
         "agents_standard",
         "cursor",
@@ -285,15 +305,15 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let parent = env_of(&[("HOME", home.path().to_str().unwrap())]);
         let root = Path::new("/s");
-        let read = |path: PathBuf| format!("Read({})", path.display());
+        let read = |folder: &Path, what: &str| format!("Read({}/{what})", folder.display());
         let denied = ["exec", "edit", "write", "webfetch", "web_search", "mcp__*"]
             .into_iter()
-            .chain(["Exec(*)", "Fetch(*)", "Write(/**)"])
+            .chain(["Exec(*)", "Fetch(*)", "Write(/**)", "Read(/proc/**)"])
             .map(str::to_owned)
-            .chain(SECRETS.map(|place| read(home.path().join(place))))
+            .chain(SECRETS.map(|place| read(home.path(), place)))
             .chain([
-                read(root.join("data").join("devin").join("**")),
-                read(home.path().join(".local/share").join("devin").join("**")),
+                read(&root.join("data").join("devin"), "**"),
+                read(&home.path().join(".local/share").join("devin"), "**"),
             ]);
         let off = "exec get_output kill_shell write_to_process edit MultiEdit write apply_patch \
                    notebook_edit notebook_read web webfetch web_search browser browser_preview \
@@ -329,6 +349,25 @@ mod tests {
         for tool in TOOLS {
             assert!(!off.split_whitespace().any(|off| off == tool), "{tool}");
         }
+    }
+
+    #[test]
+    fn a_name_that_looks_like_a_pattern_is_still_covered() {
+        for (path, name) in [
+            ("/home/me/.local", "/home/me/.local"),
+            ("/home/a[b]c", "/home/a*b*c"),
+            // One `*` at a time: two would match across folders.
+            ("/home/a[*]b/(c) d", "/home/a*b/*c* d"),
+            ("/home/!{a,b}?", "/home/*a,b*"),
+            // What follows starts with a `/` of its own.
+            ("/root/", "/root"),
+            ("/", ""),
+        ] {
+            assert_eq!(named(Path::new(path)), name);
+        }
+        let parent = env_of(&[("HOME", "/nowhere")]);
+        let rules = login_rules(Path::new("/tmp/a(b"), &parent);
+        assert!(rules[0].starts_with("Read(/tmp/a*b"), "{rules:?}");
     }
 
     #[cfg(unix)]
