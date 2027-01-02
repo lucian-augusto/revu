@@ -132,7 +132,14 @@ impl Conversation {
                 ));
                 Ok(())
             }
-            (Some("session/update"), None) => self.update(&said["params"]["update"]),
+            (Some("session/update"), None) => {
+                let params = &said["params"];
+                let ours = |id: &SessionId| params["sessionId"] == json!(id.as_str());
+                if !self.session.as_ref().is_none_or(ours) {
+                    return Err(stopped("it works in a session revu didn't open."));
+                }
+                self.update(&params["update"])
+            }
             (None, Some(id)) if *id == json!(self.awaiting as u8) => self.reply(said, steps),
             _ => Ok(()),
         }
@@ -201,10 +208,7 @@ impl Conversation {
                         AgentEvent::Failed("It stopped: its answer got too long.".into())
                     }
                     Some("refusal") => AgentEvent::Failed("It refused to answer.".into()),
-                    other => AgentEvent::Failed(format!(
-                        "It stopped early ({}).",
-                        other.unwrap_or("it didn't say why")
-                    )),
+                    other => AgentEvent::Failed(format!("It stopped early ({}).", why(other))),
                 }));
             }
         };
@@ -249,14 +253,15 @@ fn stopped(why: &str) -> Stop {
     Stop::failed(format!("revu stopped it: {why}"))
 }
 
+/// The reason `devin` gives, if any, no longer than a reviewer would read.
+fn why(said: Option<&str>) -> String {
+    let said = said.unwrap_or("it didn't say why");
+    said.chars().take(500).collect()
+}
+
 /// Why `devin` refused a request.
 fn refused(error: &Value) -> Stop {
-    let said: String = error["message"]
-        .as_str()
-        .unwrap_or("it didn't say why")
-        .chars()
-        .take(500)
-        .collect();
+    let said = why(error["message"].as_str());
     Stop::failed(if error["code"] == json!(SIGNED_OUT) {
         format!(
             "devin couldn't sign in. Run `devin auth login` if you aren't signed in, then try \
@@ -308,8 +313,14 @@ fn cited(text: &str, work: &Path) -> String {
     out + rest
 }
 
-/// The place a tag names: `path`, or `path:lines`.
+/// The place a tag names: `path`, or `path:lines`. Nothing if it isn't one
+/// whole tag of Devin's: what's around a tag left open is the agent's text.
 fn place(tag: &str, work: &Path) -> Option<String> {
+    let known = ["<ref_file ", "<ref_snippet "];
+    let inside = known.iter().find_map(|name| tag.strip_prefix(name))?;
+    if inside.contains(['<', '>', '\n']) {
+        return None;
+    }
     let file = Path::new(attribute(tag, "file")?);
     let file = match file.strip_prefix(work) {
         Ok(inside) => inside.strip_prefix(PROJECT_DIR).unwrap_or(inside),
@@ -353,10 +364,17 @@ mod tests {
         }
     }
 
+    /// Something that happened in the session [`Talk`] is in.
     fn update(kind: &str, fields: Value) -> Value {
         let mut update = fields;
         update["sessionUpdate"] = json!(kind);
         json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "update": update } })
+    }
+
+    /// The same, in the session `id`.
+    fn within(id: &str, mut update: Value) -> Value {
+        update["params"]["sessionId"] = json!(id);
+        update
     }
 
     fn mode(id: &str) -> Value {
@@ -391,7 +409,13 @@ mod tests {
             talk
         }
 
-        fn hear(&mut self, said: Value) -> Vec<Step> {
+        fn hear(&mut self, mut said: Value) -> Vec<Step> {
+            // In the turn's session, unless a test says another.
+            if let (Some(id), Some(params)) = (&self.conversation.session, said.get_mut("params"))
+                && params.get("sessionId").is_none()
+            {
+                params["sessionId"] = json!(id.as_str());
+            }
             self.conversation.hear(said.to_string().as_bytes())
         }
 
@@ -512,6 +536,51 @@ mod tests {
     }
 
     #[test]
+    fn a_resumed_session_reports_its_mode_again() {
+        // What `devin` 3000.18.13 said, offline, as it resumed a session left
+        // in `ask`. Only the modes it lists are cut short.
+        let mut talk = Talk::new(&turn("Why?", Some("volcano-frill")));
+        let heard = [
+            r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"volcano-frill","update":{"sessionUpdate":"current_mode_update","currentModeId":"ask"}}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"modes":{"currentModeId":"ask","availableModes":[{"id":"ask","name":"Ask"}]}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"volcano-frill","update":{"sessionUpdate":"current_mode_update","currentModeId":"ask"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"result":{}}"#,
+        ];
+        let steps: Vec<Step> = heard
+            .iter()
+            .flat_map(|line| talk.conversation.hear(line.as_bytes()))
+            .collect();
+        let sent: Vec<Value> = steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Send(line) => serde_json::from_str(line).ok(),
+                _ => None,
+            })
+            .collect();
+        let methods: Vec<_> = sent.iter().map(|line| &line["method"]).collect();
+        assert_eq!(
+            methods,
+            ["session/load", "session/set_mode", "session/prompt"]
+        );
+    }
+
+    #[test]
+    fn another_sessions_news_stops_it() {
+        // Its `ask` isn't this session's.
+        let mut talk = Talk::new(&turn("Q", None));
+        talk.hear(reply(0, json!({ "protocolVersion": 1 })));
+        talk.hear(reply(1, json!({ "sessionId": "quick-catmint" })));
+        let steps = talk.hear(within("another", mode("ask")));
+        assert!(why(&steps).contains("didn't open"), "{steps:?}");
+        // Nor can an agent work where revu doesn't look.
+        for news in [text("Hi."), update("tool_call", json!({}))] {
+            let steps = Talk::working().hear(within("another", news));
+            assert!(why(&steps).contains("didn't open"), "{steps:?}");
+        }
+    }
+
+    #[test]
     fn a_message_devin_would_take_for_a_command_isnt_sent() {
         for (user, resume) in [("/bypass", Some("s-1")), ("  /ask x", Some("s-1"))] {
             let talk = Talk::new(&turn(user, resume));
@@ -584,6 +653,10 @@ mod tests {
                 "It stopped early (max_turn_requests).",
             ),
             (json!(null), "It stopped early (it didn't say why)."),
+            (
+                json!("x".repeat(600)),
+                &format!("It stopped early ({}).", "x".repeat(500)),
+            ),
         ] {
             let steps = Talk::working().hear(reply(3, json!({ "stopReason": reason })));
             assert_eq!(
@@ -638,6 +711,27 @@ mod tests {
                 "`at a.rs`, `b.rs`",
             ),
             ("it`s\n<ref_file file=\"/w/a.rs\" />", "it`s\n`a.rs`"),
+            // A tag left open takes nothing with it, and the next one counts.
+            (
+                r#"The <ref_file> tag is unsafe. See <ref_file file="/w/a.rs" />"#,
+                "The <ref_file> tag is unsafe. See `a.rs`",
+            ),
+            (
+                r#"<ref_file is a tag. See <ref_file file="/w/a.rs" />"#,
+                "<ref_file is a tag. See `a.rs`",
+            ),
+            (
+                r#"<ref_file > then file="/w/a.rs" />"#,
+                r#"<ref_file > then file="/w/a.rs" />"#,
+            ),
+            (
+                "<ref_file is\nnot file=\"/w/a.rs\" />",
+                "<ref_file is\nnot file=\"/w/a.rs\" />",
+            ),
+            (
+                r#"<ref_other file="/w/a.rs" />"#,
+                r#"<ref_other file="/w/a.rs" />"#,
+            ),
             // Not one: as it was.
             ("a <ref_file> b />", "a <ref_file> b />"),
             (

@@ -524,7 +524,8 @@ network. Against what revu promises:
 2. `initialize`, then `session/new`; for a follow-up `session/load`, which first plays the conversation back (skipped).
 3. `session/set_mode` to `ask`, its read-only mode. `devin` answers "done" to a mode it doesn't have, and goes to the
    one that edits, so the answer proves nothing: revu goes on only once `devin` reports being in `ask`, and any other
-   mode reported later stops the turn.
+   mode reported later stops the turn. So does news of a session revu didn't open. A resumed session reports its mode
+   again, even if it was left in `ask` (seen).
 4. `session/prompt`. `devin` takes no system prompt this way, so revu's instructions open the session's first message;
    later messages don't repeat them. A message that starts with `/` is a command to `devin` (`/bypass` lifts its
    limits; on a later line it's only text), so the adapter refuses to send one. revu's messages start with its own words.

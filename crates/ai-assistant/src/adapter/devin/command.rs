@@ -146,9 +146,10 @@ fn login(parent: &Env) -> Option<PathBuf> {
         .filter(|login| login.exists())
 }
 
-/// `path` as a rule can name it. It may hold what a rule takes for a
-/// pattern, which Devin's docs give no way to write: each run of that
-/// becomes `*`, any characters there. So the rule may cover more, not less.
+/// The folder `path` as a rule can name it, for a `/` to follow. It may hold
+/// what a rule takes for a pattern, which Devin's docs give no way to write:
+/// each run of that becomes `*`, any characters there. So the rule may cover
+/// more, not less.
 fn named(path: &Path) -> String {
     let mut name = String::new();
     for c in path.to_string_lossy().chars() {
@@ -159,6 +160,7 @@ fn named(path: &Path) -> String {
             name.push('*');
         }
     }
+    name.truncate(name.trim_end_matches(is_separator).len());
     name
 }
 
@@ -357,6 +359,9 @@ mod tests {
             // One `*` at a time: two would match across folders.
             ("/home/a[*]b/(c) d", "/home/a*b/*c* d"),
             ("/home/!{a,b}?", "/home/*a,b*"),
+            // What follows starts with a `/` of its own.
+            ("/root/", "/root"),
+            ("/", ""),
         ] {
             assert_eq!(named(Path::new(path)), name);
         }
