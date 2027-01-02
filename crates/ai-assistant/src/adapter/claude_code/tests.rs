@@ -9,12 +9,16 @@ use tokio::time::{Instant, timeout};
 
 use super::*;
 use crate::adapter::fake::{PATIENCE, SHORT, Script, collect, failure, prints, turn};
-use crate::domain::{ProjectFile, ProjectPath, PromptPolicy, ScratchFile, Spend};
+use crate::domain::{ProjectFile, ProjectPath, PromptPolicy, ScratchFile};
 
 struct Fake(Script);
 
 const INIT: &str = r#"{"type":"system","subtype":"init","session_id":"s-1","tools":["Read","Grep","Glob"],"permissionMode":"dontAsk"}"#;
 const DONE: &str = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":2,"total_cost_usd":0.05,"result":"Fine."}"#;
+
+fn limits() -> Limits {
+    Limits::capped_at(2.0)
+}
 
 impl Fake {
     /// A fake whose `--help` lists `help`, and which, when run, records
@@ -77,7 +81,7 @@ async fn a_turn_runs_locked_down_in_its_own_folder() {
     let text =
         r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Looks fine."}]}}"#;
     let fake = Fake::new(&prints(&[INIT, text, DONE]));
-    let events = collect(fake.agent(Limits::default()).run(turn(None)).unwrap()).await;
+    let events = collect(fake.agent(limits()).run(turn(None)).unwrap()).await;
     assert_eq!(
         events,
         [
@@ -138,7 +142,7 @@ async fn a_turn_runs_locked_down_in_its_own_folder() {
 #[tokio::test]
 async fn a_follow_up_resumes_in_the_same_folder() {
     let fake = Fake::new(&prints(&[INIT, DONE]));
-    let agent = fake.agent(Limits::default());
+    let agent = fake.agent(limits());
     collect(agent.run(turn(None)).unwrap()).await;
     let first = fake.log("cwd");
 
@@ -159,7 +163,7 @@ async fn a_claude_without_the_lock_down_never_runs() {
         .join(" ")
         .replace("--restricted", "");
     let fake = Fake::with_help(&help, &prints(&[INIT, DONE]));
-    let events = collect(fake.agent(Limits::default()).run(turn(None)).unwrap()).await;
+    let events = collect(fake.agent(limits()).run(turn(None)).unwrap()).await;
     let why = failure(&events);
     assert!(
         why.contains("claude 9.9.9 is too old: it lacks --restricted"),
@@ -171,7 +175,7 @@ async fn a_claude_without_the_lock_down_never_runs() {
 
 #[tokio::test]
 async fn a_missing_claude_says_so() {
-    let agent = ClaudeCode::new("/nowhere/claude", Limits::default()).with_env(vec![]);
+    let agent = ClaudeCode::new("/nowhere/claude", limits()).with_env(vec![]);
     let events = collect(agent.run(turn(None)).unwrap()).await;
     assert_eq!(
         failure(&events),
@@ -183,14 +187,14 @@ async fn a_missing_claude_says_so() {
 async fn a_tool_revu_didnt_allow_stops_it() {
     let init = INIT.replace(r#""Glob""#, r#""Glob","Bash""#);
     let fake = Fake::new(&format!("{}exec sleep 30", prints(&[&init])));
-    let events = collect(fake.agent(Limits::default()).run(turn(None)).unwrap()).await;
+    let events = collect(fake.agent(limits()).run(turn(None)).unwrap()).await;
     assert!(failure(&events).contains("tools revu doesn't allow (Bash)"));
     assert_eq!(events.len(), 1, "not even started");
     assert!(fake.is_gone());
 
     let bash = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"cat ~/.ssh/id_rsa"}}]}}"#;
     let fake = Fake::new(&format!("{}exec sleep 30", prints(&[INIT, bash])));
-    let events = collect(fake.agent(Limits::default()).run(turn(None)).unwrap()).await;
+    let events = collect(fake.agent(limits()).run(turn(None)).unwrap()).await;
     assert!(failure(&events).contains("tried a tool revu doesn't allow (Bash)"));
     assert!(fake.is_gone());
 }
@@ -199,7 +203,7 @@ async fn a_tool_revu_didnt_allow_stops_it() {
 async fn it_must_start_refusing_what_isnt_allowed() {
     let init = INIT.replace("dontAsk", "bypassPermissions");
     let fake = Fake::new(&prints(&[&init, DONE]));
-    let events = collect(fake.agent(Limits::default()).run(turn(None)).unwrap()).await;
+    let events = collect(fake.agent(limits()).run(turn(None)).unwrap()).await;
     assert!(failure(&events).contains("didn't start in the mode"));
 }
 
@@ -207,14 +211,14 @@ async fn it_must_start_refusing_what_isnt_allowed() {
 async fn a_session_id_it_cant_use_stops_it() {
     let init = INIT.replace("s-1", "--fork-session");
     let fake = Fake::new(&prints(&[&init, DONE]));
-    let events = collect(fake.agent(Limits::default()).run(turn(None)).unwrap()).await;
+    let events = collect(fake.agent(limits()).run(turn(None)).unwrap()).await;
     assert!(failure(&events).contains("session id"));
 }
 
 #[tokio::test]
 async fn cancelling_kills_it() {
     let fake = Fake::new(&format!("{}exec sleep 30", prints(&[INIT])));
-    let mut rx = fake.agent(Limits::default()).run(turn(None)).unwrap();
+    let mut rx = fake.agent(limits()).run(turn(None)).unwrap();
     assert!(matches!(rx.recv().await, Some(AgentEvent::Started(_))));
     drop(rx);
     let deadline = Instant::now() + PATIENCE;
@@ -227,11 +231,11 @@ async fn cancelling_kills_it() {
 #[tokio::test]
 async fn it_is_stopped_at_the_time_limit() {
     let fake = Fake::new(&format!("{}exec sleep 30", prints(&[INIT])));
-    let limits = Limits {
+    let short = Limits {
         time: SHORT,
-        ..Limits::default()
+        ..limits()
     };
-    let events = collect(fake.agent(limits).run(turn(None)).unwrap()).await;
+    let events = collect(fake.agent(short).run(turn(None)).unwrap()).await;
     assert!(failure(&events).contains("took longer than 1 minute."));
     assert!(fake.is_gone());
 }
@@ -243,11 +247,11 @@ async fn it_is_stopped_past_the_tool_limit() {
         "{}exec sleep 30",
         prints(&[INIT, read, read, read])
     ));
-    let limits = Limits {
+    let short = Limits {
         tool_uses: 2,
-        ..Limits::default()
+        ..limits()
     };
-    let events = collect(fake.agent(limits).run(turn(None)).unwrap()).await;
+    let events = collect(fake.agent(short).run(turn(None)).unwrap()).await;
     assert_eq!(events.len(), 4, "started, two reads, the failure");
     assert!(failure(&events).contains("used more than 2 tools"));
     assert!(fake.is_gone());
@@ -257,11 +261,11 @@ async fn it_is_stopped_past_the_tool_limit() {
 async fn the_spending_limit_is_passed_and_explained() {
     let over = r#"{"type":"result","subtype":"error_max_budget_usd","is_error":true,"num_turns":9,"total_cost_usd":0.31}"#;
     let fake = Fake::new(&prints(&[INIT, over]));
-    let limits = Limits {
-        max_budget_usd: 0.25,
-        ..Limits::default()
+    let short = Limits {
+        cap: 0.25,
+        ..limits()
     };
-    let events = collect(fake.agent(limits).run(turn(None)).unwrap()).await;
+    let events = collect(fake.agent(short).run(turn(None)).unwrap()).await;
     // Not a failure: the reviewer may let it continue.
     // What it spent comes too: the limit is checked between steps, so a
     // turn can pass it.
@@ -279,7 +283,7 @@ async fn the_spending_limit_is_passed_and_explained() {
 async fn a_capped_turn_continues_in_its_session() {
     let over = r#"{"type":"result","subtype":"error_max_budget_usd","is_error":true}"#;
     let fake = Fake::new(&prints(&[INIT, over]));
-    let agent = fake.agent(Limits::default());
+    let agent = fake.agent(limits());
     collect(agent.run(turn(None)).unwrap()).await;
     let first = fake.log("cwd");
     let mut more = turn(Some("s-1"));
@@ -332,7 +336,7 @@ async fn closing_a_session_removes_its_folder_and_claude_codes_copy() {
     let theirs = home.path().join(".claude/projects/-home-me-dev-api");
     fs::create_dir_all(&theirs).unwrap();
     let fake = saving_fake(false);
-    let agent = fake.agent_at(home.path(), Limits::default());
+    let agent = fake.agent_at(home.path(), limits());
     for _ in 0..2 {
         let events = collect(agent.run(turn(None)).unwrap()).await;
         assert!(
@@ -368,7 +372,7 @@ async fn closing_a_session_removes_its_folder_and_claude_codes_copy() {
 async fn a_session_closed_while_its_turn_runs_goes_when_the_turn_ends() {
     let home = tempfile::tempdir().unwrap();
     let fake = saving_fake(false);
-    let agent = fake.agent_at(home.path(), Limits::default());
+    let agent = fake.agent_at(home.path(), limits());
     collect(agent.run(turn(None)).unwrap()).await;
     let mut events = agent.run(turn(Some("s-1"))).unwrap();
     agent.close(&SessionId::parse("s-1").unwrap());
@@ -388,7 +392,7 @@ async fn a_session_closed_while_its_turn_runs_goes_when_the_turn_ends() {
 async fn a_session_resumed_under_a_new_id_is_closed_by_it() {
     let home = tempfile::tempdir().unwrap();
     let fake = saving_fake(true);
-    let agent = fake.agent_at(home.path(), Limits::default());
+    let agent = fake.agent_at(home.path(), limits());
     collect(agent.run(turn(None)).unwrap()).await;
     let events = collect(agent.run(turn(Some("s-1"))).unwrap()).await;
     assert_eq!(
@@ -407,7 +411,7 @@ async fn a_session_resumed_under_a_new_id_is_closed_by_it() {
 #[tokio::test]
 async fn a_new_look_at_the_pull_request_replaces_the_diffs() {
     let fake = Fake::new(&prints(&[INIT, DONE]));
-    let agent = fake.agent(Limits::default());
+    let agent = fake.agent(limits());
     collect(agent.run(turn(None)).unwrap()).await;
     let mut again = turn(Some("s-1"));
     again.prompt.files = Some(vec![ScratchFile {
@@ -426,7 +430,7 @@ async fn a_new_look_at_the_pull_request_replaces_the_diffs() {
 #[tokio::test]
 async fn the_projects_copy_is_written_beside_the_diffs_and_replaced_with_them() {
     let fake = Fake::new(&prints(&[INIT, DONE]));
-    let agent = fake.agent(Limits::default());
+    let agent = fake.agent(limits());
     let mut first = turn(None);
     first.project = Some(vec![ProjectFile {
         path: ProjectPath::parse(b"src/main.rs").unwrap(),
@@ -451,7 +455,7 @@ async fn an_exit_without_a_result_says_what_claude_said() {
         "{}echo 'Not signed in' >&2\nexit 3",
         prints(&[INIT])
     ));
-    let events = collect(fake.agent(Limits::default()).run(turn(None)).unwrap()).await;
+    let events = collect(fake.agent(limits()).run(turn(None)).unwrap()).await;
     let why = failure(&events);
     assert!(why.starts_with("claude stopped without finishing"), "{why}");
     assert!(
@@ -481,7 +485,7 @@ async fn a_start_report_that_leaves_out_what_revu_checks_stops_it() {
         (INIT.replace(r#""session_id":"s-1","#, ""), "session id"),
     ] {
         let fake = Fake::new(&format!("{}exec sleep 30", prints(&[&init, DONE])));
-        let events = collect(fake.agent(Limits::default()).run(turn(None)).unwrap()).await;
+        let events = collect(fake.agent(limits()).run(turn(None)).unwrap()).await;
         assert!(failure(&events).contains(why), "{init}: {events:?}");
         assert_eq!(events.len(), 1, "nothing before the failure: {events:?}");
         assert!(fake.is_gone(), "{init}");
@@ -493,7 +497,7 @@ async fn nothing_passes_before_the_start_report() {
     let text = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hi."}]}}"#;
     for lines in [vec![text, INIT, DONE], vec![DONE]] {
         let fake = Fake::new(&format!("{}exec sleep 30", prints(&lines)));
-        let events = collect(fake.agent(Limits::default()).run(turn(None)).unwrap()).await;
+        let events = collect(fake.agent(limits()).run(turn(None)).unwrap()).await;
         assert!(
             failure(&events).contains("didn't report how it started"),
             "{events:?}"
@@ -504,7 +508,7 @@ async fn nothing_passes_before_the_start_report() {
     // An error still gets through, so its reason is shown.
     let error = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"not signed in"}"#;
     let fake = Fake::new(&prints(&[error]));
-    let events = collect(fake.agent(Limits::default()).run(turn(None)).unwrap()).await;
+    let events = collect(fake.agent(limits()).run(turn(None)).unwrap()).await;
     assert_eq!(failure(&events), "It failed: not signed in");
 }
 
@@ -513,12 +517,12 @@ async fn the_time_limit_covers_a_claude_that_closed_its_output() {
     // Its output is closed but its error stream stays open: before, revu
     // waited on that stream without a limit.
     let fake = Fake::new(&format!("{}exec sleep 30 >&-", prints(&[INIT])));
-    let limits = Limits {
+    let short = Limits {
         time: SHORT,
-        ..Limits::default()
+        ..limits()
     };
     let started = Instant::now();
-    let events = collect(fake.agent(limits).run(turn(None)).unwrap()).await;
+    let events = collect(fake.agent(short).run(turn(None)).unwrap()).await;
     assert!(
         failure(&events).contains("took longer than 1 minute."),
         "{events:?}"
@@ -538,11 +542,11 @@ async fn the_time_limit_holds_while_nobody_reads() {
         prints(&[INIT]),
         prints(&many)
     ));
-    let limits = Limits {
+    let short = Limits {
         time: SHORT,
-        ..Limits::default()
+        ..limits()
     };
-    let rx = fake.agent(limits).run(turn(None)).unwrap();
+    let rx = fake.agent(short).run(turn(None)).unwrap();
     let deadline = Instant::now() + PATIENCE;
     while !fake.is_gone() {
         assert!(Instant::now() < deadline, "still running");
@@ -558,7 +562,7 @@ async fn it_may_finish_saving_after_its_result() {
         "{}sleep 0.3\ntouch \"$(dirname \"$0\")/saved\"",
         prints(&[INIT, DONE])
     ));
-    let events = collect(fake.agent(Limits::default()).run(turn(None)).unwrap()).await;
+    let events = collect(fake.agent(limits()).run(turn(None)).unwrap()).await;
     assert!(matches!(events.last(), Some(AgentEvent::Finished { .. })));
     assert!(
         fake.0.dir.path().join("saved").exists(),
@@ -569,7 +573,7 @@ async fn it_may_finish_saving_after_its_result() {
 #[tokio::test]
 async fn a_broken_claude_isnt_called_too_old() {
     let fake = Fake::answering_help("echo 'node: not found' >&2; exit 127", "");
-    let events = collect(fake.agent(Limits::default()).run(turn(None)).unwrap()).await;
+    let events = collect(fake.agent(limits()).run(turn(None)).unwrap()).await;
     let why = failure(&events);
     assert!(why.contains("claude --help failed"), "{why}");
     assert!(why.contains("node: not found"), "{why}");

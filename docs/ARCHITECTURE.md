@@ -402,9 +402,11 @@ no second, weaker setup.
   - two paths that are one where case is ignored (folded fully: `ſ` is `s`, `ß` and `ẞ` are `ss`), or a file
     where another path needs a folder: the first wins. Two Unicode forms of one name (`é` as one character or
     two) are left to the disk, which alone knows its rules: each file is created only if it isn't there.
-  - instructions or settings an agent may load from the folders it reads: `CLAUDE.md`, `CLAUDE.local.md` and
-    `.mcp.json` at any depth and in any case (folded too: `.mcp.jſon`), and anything in a `.claude` folder. In
-    the copy they'd be the PR author's instructions to the agent; the diff still shows any change to them.
+  - instructions or settings an agent may load from the folders it reads, at any depth and in any case (folded too:
+    `.mcp.jſon`). Claude Code's are `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json` and anything in a `.claude` folder;
+    Devin's are `AGENTS.md`, `AGENTS.local.md`, `AGENT.md`, `.windsurfrules`, and anything in a `.agents` folder or in a
+    `.devin` one, whose commands it runs (§7.2). The copy is the same whichever agent gets it. There they'd be the PR
+    author's instructions to the agent; the diff still shows any change to them.
   Links and submodules are listed, never copied. A file over the limit for one file (1 MiB by default), past the
   limit for all (50 MB), or binary (a NUL in its first 8,000 bytes) is left out and listed; the copy goes on.
   Binaries are found only once read and don't count against the total: up to twice the total is read, and the
@@ -474,6 +476,9 @@ no second, weaker setup.
   file; each remark with its author, role and time) and the changed files with their diffs. Whether a thread
   was resolved or is outdated is read (GraphQL, §6) and shown on the Files tab, but the agent isn't told yet
   (#117).
+- **Each line of a diff comes after its number**: the one the *Files* tab shows, in the new version of the file, or in
+  the old one for a removed line. An agent left to count from a hunk's header gets it wrong: in a live review Devin
+  pointed to lines up to 38 off. revu writes the numbers, so nothing in the pull request can change one.
 - Diffs past a budget (200 KB) go into files the agent reads, framed the same way. revu names them
   (`diff/0001.diff`, by position): a path from the PR never becomes a file name. A discussion past 100 KB goes
   into `discussion.txt` the same way.
@@ -568,9 +573,14 @@ their Devin account: a personal `AGENTS.md` doesn't belong in a review. What the
   - Before each start the adapter looks for one anywhere in `work/`, and doesn't start `devin` if it finds it, however
     it got there. revu's own files can't be the cause: diffs are numbered (`diff/0001.diff`) and the others have fixed
     names, so a pull request that changes `.devin/config.json` is reviewed like any other.
-- **Other tools' files** (`AGENTS.md`, `.claude`, `.cursor`, `.mcp.json`…) aren't taken: revu's settings turn those
-  imports off, and a project's `.devin/config.json` can't turn them back on (seen). The copy leaves out `AGENTS.md` and
-  its variants too, should a later `devin` take them anyway.
+- **Other tools' files** aren't taken: revu's settings turn those imports off, and a project's `.devin/config.json`
+  can't turn them back on (seen). They are the standard rules (`AGENTS.md` and its variants, `.windsurfrules`) and what
+  Claude Code, Cursor, Windsurf, Copilot, Codex, Kiro, OpenCode and Zed keep in a project. The copy leaves out the
+  standard rules too, should a later `devin` take them anyway.
+- **`.agents`**, a folder tools share, is the only one besides `.devin` that no setting turns off. With every source its
+  docs name planted where it runs, and revu's settings, `devin` 3000.18.13 took from those two alone: skills and
+  subagents from `.agents` (seen). The agent's tools for both are off, so they'd do nothing there, but the copy leaves
+  the folder out all the same.
 - **An organization's plugins** load whatever the reviewer's settings say, by Devin's docs. One can bring what the rest
   of this section keeps out: hooks, which are commands and can approve a tool's use, and MCP servers, which are tools.
   - As a session opens or resumes, `devin` reports the plugins it loaded and what each brings, before its reply. With no

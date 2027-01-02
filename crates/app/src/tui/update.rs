@@ -256,6 +256,14 @@ fn on_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             return Vec::new();
         }
     }
+    // Before `?` and `q`: the findings list takes every key.
+    if let Screen::PullRequest(screen) = &app.screen
+        && screen.tab == PullRequestTab::Assistant
+        && screen.assistant.findings.is_some()
+    {
+        assistant::findings::on_key(app, key);
+        return Vec::new();
+    }
     // Before `?` and `q`: on the question line they're text.
     if assistant::keys::is_typing(app) {
         return assistant::keys::on_typing_key(app, key);

@@ -7,7 +7,7 @@ mod view;
 use std::cell::{Cell, RefCell};
 
 use revu_kernel::{DiffSide, LineAnchor};
-use revu_pull_requests::domain::{DiffLine, FileDiff, LineKind, Patch};
+use revu_pull_requests::domain::{DiffLine, FileDiff, LineKind, Patch, numbered};
 
 use super::PullRequestScreen;
 
@@ -220,16 +220,21 @@ impl PullRequestScreen {
 
     /// The line under the cursor and the diff around it, for a question
     /// about it: where it is, the hunk's lines before it, the line, and
-    /// the hunk's lines after it, each with its sign (`+`, `-`, ` `). `Err`
-    /// says why there is none to ask about.
+    /// the hunk's lines after it, each with its number, then its sign (`+`,
+    /// `-`, ` `). `Err` says why there is none to ask about.
     pub fn cursor_excerpt(&self) -> Result<Excerpt, &'static str> {
         match self.cursor_line() {
-            Ok((path, lines, at)) => Ok(Excerpt {
-                anchor: anchor(path, &lines[at]),
-                before: lines[..at].iter().map(signed).collect(),
-                line: signed(&lines[at]),
-                after: lines[at + 1..].iter().map(signed).collect(),
-            }),
+            Ok((path, lines, at)) => {
+                let mut rows: Vec<String> = numbered(lines).collect();
+                let after = rows.split_off(at + 1);
+                let line = rows.remove(at);
+                Ok(Excerpt {
+                    anchor: anchor(path, &lines[at]),
+                    before: rows,
+                    line,
+                    after,
+                })
+            }
             Err(NoLine::File) => Err("There is no file to ask about."),
             Err(NoLine::Diff) => {
                 Err("This file has no diff to ask about here: o opens it on GitHub.")
@@ -296,16 +301,6 @@ fn anchor(path: &str, line: &DiffLine) -> LineAnchor {
         line,
         side,
     }
-}
-
-/// A diff line as the diff shows it, its sign first.
-fn signed(line: &DiffLine) -> String {
-    let sign = match line.kind {
-        LineKind::Added { .. } => '+',
-        LineKind::Removed { .. } => '-',
-        LineKind::Context { .. } => ' ',
-    };
-    format!("{sign}{}", line.text)
 }
 
 /// The line at cursor `index`, which counts each hunk's header and lines

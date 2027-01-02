@@ -3,6 +3,7 @@
 //! conversation. The *Assistant* tab (`keys`, `view`) shows them and calls
 //! these.
 
+pub mod findings;
 pub mod keys;
 pub mod view;
 
@@ -30,6 +31,18 @@ pub struct Conversation {
     /// The head commit the assistant last saw: a later one means the pull
     /// request changed since.
     pub seen_head: Option<CommitSha>,
+    /// Where in the transcript the first turn on `seen_head` begins:
+    /// findings from before it may be about lines that moved since.
+    pub seen_from: usize,
+    /// The head the running turn brings, and where it begins: it becomes
+    /// `seen_head` once the agent has started, as a turn that fails before
+    /// that brought the agent nothing.
+    pub bringing: Option<(CommitSha, usize)>,
+    /// Where in the transcript each turn of a full review begins, with
+    /// where its review began: itself, or the review a `Continue` goes on.
+    pub review_turns: Vec<(usize, usize)>,
+    /// Where in the transcript the latest turn begins.
+    pub last_turn: Option<usize>,
     /// The last turn stopped at the cap, and the reviewer hasn't said yet
     /// whether it goes on: Enter continues it, Esc leaves it there.
     pub offer_continue: bool,
@@ -40,6 +53,17 @@ pub struct Conversation {
     /// which width, and the rows. Entries are only added, so the count
     /// says whether it's still current.
     pub rows: RefCell<Option<(usize, u16, Vec<Line<'static>>)>>,
+}
+
+impl Conversation {
+    /// Where the full review that the turn beginning at `turn` belongs to
+    /// began; `None` for a turn of no review.
+    pub fn review_of(&self, turn: usize) -> Option<usize> {
+        self.review_turns
+            .iter()
+            .find(|(at, _)| *at == turn)
+            .map(|(_, review)| *review)
+    }
 }
 
 /// The *Assistant* tab of one pull request screen: the question line, and
@@ -63,6 +87,8 @@ pub struct AssistantTab {
     /// How far the transcript can scroll, set by the view each time it
     /// draws.
     pub max_scroll: Cell<usize>,
+    /// The findings list (`f`), when open.
+    pub findings: Option<findings::FindingsMenu>,
 }
 
 impl Default for AssistantTab {
@@ -75,6 +101,7 @@ impl Default for AssistantTab {
             scroll: 0,
             follow: true,
             max_scroll: Cell::new(0),
+            findings: None,
         }
     }
 }
@@ -123,7 +150,7 @@ pub fn mark(app: &App, id: &PullRequestRef) -> Option<Mark> {
     let session = &conversation.session;
     if session.status() == Status::Working {
         Some(Mark::Working)
-    } else if conversation.offer_continue && session.can_continue() {
+    } else if waits_at_the_cap(conversation) {
         Some(Mark::AtTheCap)
     } else if conversation.unread {
         Some(match session.transcript().last() {
@@ -133,6 +160,12 @@ pub fn mark(app: &App, id: &PullRequestRef) -> Option<Mark> {
     } else {
         None
     }
+}
+
+/// Whether the turn stopped at the spending limit and its tab asks whether
+/// to go on: only in a session that can be continued.
+fn waits_at_the_cap(conversation: &Conversation) -> bool {
+    conversation.offer_continue && conversation.session.can_continue()
 }
 
 /// Whether the pull request's *Assistant* tab is on screen.
@@ -166,11 +199,15 @@ fn ended(app: &mut App, id: &PullRequestRef) {
     if app.armed.is_some() || app.status.as_ref().is_some_and(|s| s.is_error) {
         return;
     }
+    let asks = waits_at_the_cap(conversation);
     app.status = Some(match conversation.session.transcript().last() {
-        Some(Entry::Capped { cap, .. }) => Notice::info(format!(
+        Some(Entry::Capped { cap, .. }) if asks => Notice::info(format!(
             "The assistant stopped at the {cap} cap on {id}: its Assistant tab asks whether to \
              go on."
         )),
+        Some(Entry::Capped { cap, .. }) => {
+            Notice::info(format!("The assistant stopped at the {cap} cap on {id}."))
+        }
         Some(Entry::Failed(_)) => Notice::error(format!(
             "The assistant's turn on {id} failed: its Assistant tab says why."
         )),
@@ -203,10 +240,22 @@ pub fn ask(app: &mut App, ask: Ask) -> Result<Effect, String> {
         .map_err(|error| error.to_string())?;
     conversation.turn += 1;
     conversation.offer_continue = false;
-    // A first turn and a full review bring the pull request as it is now.
-    if resume.is_none() || ask == Ask::FullReview {
-        conversation.seen_head = Some(pull_request.details.head_sha.clone());
+    // The turn's own words are the transcript's last entry now.
+    let at = conversation.session.transcript().len() - 1;
+    let review = match ask {
+        Ask::FullReview => Some(at),
+        Ask::Continue => conversation
+            .last_turn
+            .and_then(|t| conversation.review_of(t)),
+        _ => None,
+    };
+    if let Some(review) = review {
+        conversation.review_turns.push((at, review));
     }
+    conversation.last_turn = Some(at);
+    // A first turn and a full review bring the pull request as it is now.
+    conversation.bringing = (resume.is_none() || ask == Ask::FullReview)
+        .then(|| (pull_request.details.head_sha.clone(), at));
     Ok(Effect::Ask {
         id,
         turn: conversation.turn,
@@ -223,6 +272,13 @@ pub fn on_event(app: &mut App, id: &PullRequestRef, turn: u64, event: AgentEvent
     {
         if matches!(event, AgentEvent::Capped { .. }) {
             conversation.offer_continue = true;
+        }
+        if matches!(event, AgentEvent::Started(_))
+            && let Some((head, at)) = conversation.bringing.take()
+            && conversation.seen_head.as_ref() != Some(&head)
+        {
+            conversation.seen_from = at;
+            conversation.seen_head = Some(head);
         }
         let was = conversation.session.status();
         conversation.session.apply(event);
@@ -337,6 +393,9 @@ mod tests {
             }
         );
         assert_eq!(working(&app), 1);
+        // Seen once the agent has started with it.
+        assert_eq!(app.conversations[&id(1)].seen_head, None);
+        event(&mut app, 1, AgentEvent::Started(session("s-1")));
         assert_eq!(
             app.conversations[&id(1)].seen_head,
             Some(pr.details.head_sha.clone())
@@ -530,6 +589,14 @@ mod tests {
             },
         );
         assert_eq!(mark(&app, &id(1)), Some(Mark::Done));
+        // Nor does the status bar promise a question the tab won't ask.
+        assert_eq!(
+            status(&app),
+            Some((
+                "The assistant stopped at the $1.00 cap on acme/api#1.",
+                false
+            ))
+        );
     }
 
     #[test]

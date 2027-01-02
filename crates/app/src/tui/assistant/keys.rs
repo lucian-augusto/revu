@@ -220,6 +220,11 @@ pub fn on_key(app: &mut App, key: KeyEvent, armed: Option<Confirm>) -> Option<Ve
                 )));
             }
         }
+        KeyCode::Char('f') => {
+            if let Err(why) = super::findings::open(app) {
+                app.status = Some(Status::error(why));
+            }
+        }
         KeyCode::Char('j') | KeyCode::Down => tab.scroll_by(1),
         KeyCode::Char('k') | KeyCode::Up => tab.scroll_by(-1),
         KeyCode::PageDown | KeyCode::Char(' ') => tab.scroll_by(PAGE),
@@ -541,17 +546,17 @@ mod tests {
         assert_eq!(about.commit(), &head, "the commit on screen");
         assert_eq!(
             about.before(),
-            ["     pub fn check(&self) {", "-        old();"]
+            ["12      pub fn check(&self) {", "13 -        old();"]
         );
-        assert_eq!(about.line(), "+        new();");
-        assert_eq!(about.after(), ["+        more();", "     }"]);
+        assert_eq!(about.line(), "13 +        new();");
+        assert_eq!(about.after(), ["14 +        more();", "15      }"]);
 
         // Enter with nothing typed: explain it.
         let effects = press(&mut app, KeyCode::Enter);
         match asked(&effects) {
             Ask::AboutLine(line) => {
                 assert_eq!(line.question(), None);
-                assert_eq!(line.line(), "+        new();");
+                assert_eq!(line.line(), "13 +        new();");
             }
             other => panic!("not about the line: {other:?}"),
         }

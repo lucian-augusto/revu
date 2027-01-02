@@ -124,7 +124,10 @@ Claude asks the owner first.
 
 ## Phase 5 — Polish (pick and choose)
 - [ ] reply to / resolve existing review threads
-- [ ] turn an AI finding into a draft inline comment
+- [x] turn an AI finding into a draft inline comment: `f` on the *Assistant* tab lists the findings of the
+      latest review, as the review guide lays them out; one of the lines a finding names (`path:line`), if
+      the diff shows it on the commit the assistant reviewed, gets a draft holding the whole finding, which
+      the reviewer edits and saves. Nothing is added to the text, and nothing is saved or sent on its own
 - [ ] syntax highlighting in diffs (`syntect`)
 - [ ] `$EDITOR` for long comments
 - [ ] persist drafts to disk (a new `DraftStore` port + file adapter)
@@ -137,9 +140,9 @@ Claude asks the owner first.
       says so where the agent is chosen and before the first turn. Each live run asks the owner first, as in
       Phase 4. In small steps:
   - [x] the design, after checking what Devin allows (ARCHITECTURE §7.2)
-  - [ ] what any agent's program takes, out of Claude Code's adapter: the session folders, then starting a
+  - [x] what any agent's program takes, out of Claude Code's adapter: the session folders, then starting a
         program and following it
-  - [ ] spending in the unit each agent reports: dollars, or ACUs
+  - [x] spending in the unit each agent reports: dollars, or ACUs
   - [ ] how `devin` is started: its settings, environment and folders
   - [ ] the conversation with it: opening it read-only, and only if no plugin adds hooks or servers; what it
         may read, its cap

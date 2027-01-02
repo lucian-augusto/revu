@@ -22,18 +22,19 @@ use crate::domain::{AgentEvent, AssistError};
 /// How far one turn may go.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Limits {
-    /// Passed to `claude` as `--max-budget-usd`.
-    pub max_budget_usd: f64,
+    /// Spending, in the unit the agent reports.
+    pub cap: f64,
     /// From start to finish; then revu stops it.
     pub time: Duration,
     /// Tool uses (each file read or search); past it revu stops it.
     pub tool_uses: usize,
 }
 
-impl Default for Limits {
-    fn default() -> Self {
+impl Limits {
+    /// Up to `cap`, 15 minutes and 100 tool uses.
+    pub fn capped_at(cap: f64) -> Self {
         Self {
-            max_budget_usd: 2.0,
+            cap,
             time: Duration::from_secs(15 * 60),
             tool_uses: 100,
         }

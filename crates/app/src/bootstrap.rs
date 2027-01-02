@@ -91,13 +91,10 @@ fn assistant(agent: Arc<dyn ReviewAgent>, checkouts: &Checkouts) -> AssistantSer
     )
 }
 
-/// The assistant's limits: the config's spending cap, the adapter's time and
+/// The assistant's limits: the config's spending cap, the adapters' time and
 /// tool-use limits.
 fn limits(config: &Assistant) -> Limits {
-    Limits {
-        max_budget_usd: config.max_cost_per_turn.dollars(),
-        ..Limits::default()
-    }
+    Limits::capped_at(config.max_cost_per_turn.dollars())
 }
 
 #[cfg(test)]
@@ -150,13 +147,10 @@ mod tests {
 
     #[test]
     fn the_configured_cap_is_the_agents() {
-        assert_eq!(limits(&Assistant::default()).max_budget_usd, 1.0);
+        assert_eq!(limits(&Assistant::default()), Limits::capped_at(1.0));
         let most = Assistant {
             max_cost_per_turn: CostCap::MAX,
         };
-        let limits = limits(&most);
-        assert_eq!(limits.max_budget_usd, 20.0);
-        assert_eq!(limits.time, Limits::default().time);
-        assert_eq!(limits.tool_uses, Limits::default().tool_uses);
+        assert_eq!(limits(&most), Limits::capped_at(20.0));
     }
 }
