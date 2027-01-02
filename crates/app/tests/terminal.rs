@@ -40,7 +40,9 @@ impl Terminal {
         fs::write(&run, lines).unwrap();
         let mut script = Command::new("script");
         if cfg!(target_os = "linux") {
-            script.args(["-qec", &format!("sh '{}'", run.display()), "/dev/null"]);
+            // `exec`, or a shell in between dies and passes the signal on.
+            let run = format!("exec sh '{}'", run.display());
+            script.args(["-qec", &run, "/dev/null"]);
         } else {
             script.args(["-q", "/dev/null", "sh"]).arg(&run);
         }
