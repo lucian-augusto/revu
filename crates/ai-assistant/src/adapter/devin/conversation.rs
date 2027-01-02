@@ -543,6 +543,7 @@ mod tests {
         let heard = [
             r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
             r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"volcano-frill","update":{"sessionUpdate":"current_mode_update","currentModeId":"ask"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"volcano-frill","update":{"sessionUpdate":"session_info_update","_meta":{"cognition.ai/eventType":"plugins_activated","cognition.ai/activatedPlugins":[]}}}}"#,
             r#"{"jsonrpc":"2.0","id":1,"result":{"modes":{"currentModeId":"ask","availableModes":[{"id":"ask","name":"Ask"}]}}}"#,
             r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"volcano-frill","update":{"sessionUpdate":"current_mode_update","currentModeId":"ask"}}}"#,
             r#"{"jsonrpc":"2.0","id":2,"result":{}}"#,
