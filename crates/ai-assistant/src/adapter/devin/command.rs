@@ -292,8 +292,8 @@ mod tests {
             .map(str::to_owned)
             .chain(SECRETS.map(|place| read(home.path().join(place))))
             .chain([
-                read(root.join("data/devin/**")),
-                read(home.path().join(".local/share/devin/**")),
+                read(root.join("data").join("devin").join("**")),
+                read(home.path().join(".local/share").join("devin").join("**")),
             ]);
         let off = "exec get_output kill_shell write_to_process edit MultiEdit write apply_patch \
                    notebook_edit notebook_read web webfetch web_search browser browser_preview \
