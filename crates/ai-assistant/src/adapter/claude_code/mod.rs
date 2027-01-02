@@ -28,7 +28,7 @@ use tokio::sync::mpsc;
 use self::events::Line;
 use super::process::{Env, Limits, Program, Stop, next_line};
 use super::workdir::{SessionDir, Sessions};
-use crate::domain::{AgentEvent, AgentTurn, AssistError, SessionId};
+use crate::domain::{AgentEvent, AgentTurn, AssistError, SessionId, Spend};
 use crate::port::outbound::ReviewAgent;
 
 #[derive(Debug)]
@@ -39,6 +39,7 @@ pub struct ClaudeCode {
 #[derive(Debug)]
 struct Inner {
     program: Program,
+    /// The cap is in dollars, passed as `--max-budget-usd`.
     limits: Limits,
     /// Each session's working directory: `claude --resume` looks for the
     /// session there.
@@ -46,6 +47,7 @@ struct Inner {
 }
 
 impl ClaudeCode {
+    /// `program`, held to `limits`, its cap in dollars.
     pub fn new(program: impl Into<PathBuf>, limits: Limits) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -115,7 +117,7 @@ impl Inner {
         let mut command = self.program.command(dir.path(), &env);
         command.args(command::args(
             &turn.prompt.system,
-            self.limits.max_budget_usd,
+            self.limits.cap,
             turn.resume.as_ref(),
         ));
         let (child, mut stdin, stdout) = self.program.start(&mut command)?;
@@ -172,8 +174,6 @@ impl Inner {
         tool_uses: &mut usize,
         started: &mut bool,
     ) -> Result<AgentEvent, Stop> {
-        use crate::domain::Spend;
-
         let not_allowed = |tool: &str| !command::TOOLS.contains(&tool);
         let unreported = || {
             Stop::failed(
@@ -250,7 +250,7 @@ impl Inner {
                 }
             } else if subtype == "error_max_budget_usd" {
                 AgentEvent::Capped {
-                    cap: Spend::dollars(self.limits.max_budget_usd),
+                    cap: Spend::dollars(self.limits.cap),
                     total: cost_usd.map(Spend::dollars),
                 }
             } else {
