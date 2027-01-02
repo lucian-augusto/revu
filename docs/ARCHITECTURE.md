@@ -605,6 +605,8 @@ their Devin account: a personal `AGENTS.md` doesn't belong in a review. What the
   - So a reviewer whose organization requires a plugin with hooks or servers can't use Devin in revu.
 - **Its login** is a link to the reviewer's `credentials.toml`. revu never reads or copies it, and a crash leaves only
   the link behind. Without one (and without `WINDSURF_API_KEY`) the turn says how to sign in.
+  - The agent can't read it: revu allows reads only in `work/`, once links are resolved. As a second line, every path to
+    it is denied by name: `devin`'s data folder, the reviewer's and the session's, and where each of them leads.
   - `devin` doesn't seem to renew it by itself: on the owner's machine the file hasn't changed in two months of use. If
     one did, by putting a new file in the link's place, a real login would be in the session's folder, and closing the
     session would delete it. So after each turn the adapter checks that the link is still one, and tells the reviewer if

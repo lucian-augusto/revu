@@ -102,9 +102,17 @@ const PASSED: [&str; 15] = [
 /// Where `devin` takes a key from, instead of its stored login.
 const API_KEY: &str = "WINDSURF_API_KEY";
 
+/// What of `parent` is passed on. An empty key is none: it would only be
+/// used instead of the login.
+fn passed(parent: &Env) -> Env {
+    let mut passed = only(parent, &PASSED);
+    passed.retain(|(name, value)| name != API_KEY || !value.is_empty());
+    passed
+}
+
 /// `devin`'s whole environment, for a session in `root`.
 pub fn env(parent: &Env, root: &Path) -> Env {
-    let mut env = only(parent, &PASSED);
+    let mut env = passed(parent);
     env.extend(
         FOLDERS
             .iter()
@@ -121,22 +129,44 @@ const LOGIN: &str = "devin/credentials.toml";
 /// Programs `devin` downloads for itself, in the folder for its cache.
 const HELPERS: &str = "devin/cli/tools";
 
-/// `path` in one of the reviewer's own folders, if it's there: the folder
-/// `variable` names, else `default` in their home folder, as `devin` looks.
-fn theirs(parent: &Env, variable: &str, default: &str, path: &str) -> Option<PathBuf> {
-    folder(parent, variable)
-        .or_else(|| folder(parent, "HOME").map(|home| home.join(default)))
-        .map(|dir| dir.join(path))
-        .filter(|path| path.exists())
+/// One of the reviewer's own folders, where `devin` looks for it: the one
+/// `variable` names, else `default` in their home folder.
+fn theirs(parent: &Env, variable: &str, default: &str) -> Option<PathBuf> {
+    folder(parent, variable).or_else(|| folder(parent, "HOME").map(|home| home.join(default)))
+}
+
+/// Where their `devin` keeps its data, the login included.
+fn their_data(parent: &Env) -> Option<PathBuf> {
+    theirs(parent, "XDG_DATA_HOME", ".local/share")
 }
 
 fn login(parent: &Env) -> Option<PathBuf> {
-    theirs(parent, "XDG_DATA_HOME", ".local/share", LOGIN)
+    their_data(parent)
+        .map(|data| data.join(LOGIN))
+        .filter(|login| login.exists())
+}
+
+/// Every path to the login, for the agent to be denied: `devin`'s data, the
+/// session's in `root` and the reviewer's, and the login itself. Each as it
+/// is written and, if that's another path, as it resolves.
+fn paths_to_login(root: &Path, parent: &Env) -> Vec<PathBuf> {
+    let real = |path: &Path| path.canonicalize().ok();
+    let mut paths: Vec<_> = [Some(root.join("data")), their_data(parent)]
+        .into_iter()
+        .flatten()
+        .map(|data| data.join("devin"))
+        .flat_map(|data| [Some(data.clone()), real(&data)])
+        .flatten()
+        .map(|data| data.join("**"))
+        .chain(login(parent).and_then(|login| real(&login)))
+        .collect();
+    paths.dedup();
+    paths
 }
 
 /// Whether `devin` can sign in: with a stored login, or a key.
 pub fn can_sign_in(parent: &Env) -> bool {
-    login(parent).is_some() || !only(parent, &[API_KEY]).is_empty()
+    login(parent).is_some() || passed(parent).iter().any(|(name, _)| name == API_KEY)
 }
 
 /// Make the folders `devin` takes for the reviewer's, in `root`: with
@@ -158,9 +188,11 @@ pub fn prepare(root: &Path, parent: &Env) -> io::Result<()> {
     }
     fs::write(
         root.join("config/devin/config.json"),
-        settings(folder(parent, "HOME").as_deref()),
+        settings(root, parent),
     )?;
-    let helpers = theirs(parent, "XDG_CACHE_HOME", ".cache", HELPERS);
+    let helpers = theirs(parent, "XDG_CACHE_HOME", ".cache")
+        .map(|cache| cache.join(HELPERS))
+        .filter(|helpers| helpers.exists());
     for (theirs, dir, path) in [(login(parent), "data", LOGIN), (helpers, "cache", HELPERS)] {
         if let Some(theirs) = theirs {
             link(&theirs, &root.join(dir).join(path))?;
@@ -184,11 +216,12 @@ fn link(_: &Path, _: &Path) -> io::Result<()> {
 /// - every read asks. By default its read tools open any file the user
 ///   can, wherever it is, without asking (seen live).
 /// - commands, edits, fetches, searches and MCP are denied, and their tools
-///   turned off; so are the usual places of secrets in the reviewer's
-///   `home`, by name, though revu already refuses reads outside the folder.
+///   turned off; so are the usual places of secrets in the reviewer's home
+///   folder and every path to their login, by name, though revu already
+///   refuses reads outside [`WORK`].
 /// - nothing is imported from other tools or from the Devin account, and
 ///   `devin` doesn't update itself while it works on a pull request.
-fn settings(home: Option<&Path>) -> String {
+fn settings(root: &Path, parent: &Env) -> String {
     let denied = [
         "exec",
         "edit",
@@ -201,12 +234,11 @@ fn settings(home: Option<&Path>) -> String {
         "Write(/**)",
     ]
     .map(str::to_owned);
-    let secrets = home.into_iter().flat_map(|home| {
-        SECRETS
-            .iter()
-            .chain(&[".local/share/devin/**"])
-            .map(move |place| format!("Read({})", home.join(place).display()))
-    });
+    let secrets = folder(parent, "HOME")
+        .into_iter()
+        .flat_map(|home| SECRETS.map(|place| home.join(place)))
+        .chain(paths_to_login(root, parent))
+        .map(|place| format!("Read({})", place.display()));
     let imports: serde_json::Map<_, _> = [
         "agents_standard",
         "cursor",
@@ -248,31 +280,113 @@ mod tests {
     }
 
     #[test]
-    fn every_read_asks_and_the_rest_is_off() {
-        let home = Path::new("/home/me");
-        let settings: Value = serde_json::from_str(&settings(Some(home))).unwrap();
-        let rules = &settings["permissions"];
-        assert_eq!(rules["ask"], json!(["Read(/**)"]));
-        assert_eq!(rules["allow"], json!([]));
-        let denied = rules["deny"].as_array().unwrap();
-        for rule in ["exec", "edit", "write", "webfetch", "web_search", "mcp__*"] {
-            assert!(denied.iter().any(|d| d == rule), "{rule}");
-        }
-        for place in [".ssh/**", ".netrc", ".local/share/devin/**"] {
-            let rule = format!("Read({})", home.join(place).display());
-            assert!(denied.iter().any(|d| *d == rule), "{rule}");
-        }
-        let off = settings["disabled_tools"].as_array().unwrap();
-        for tool in ["exec", "edit", "write", "webfetch", "web_search", "skill"] {
-            assert!(off.iter().any(|t| t == tool), "{tool}");
-        }
+    fn its_settings_are_exactly_these() {
+        // Whole, so that none can be lost unnoticed.
+        let home = tempfile::tempdir().unwrap();
+        let parent = env_of(&[("HOME", home.path().to_str().unwrap())]);
+        let root = Path::new("/s");
+        let read = |path: PathBuf| format!("Read({})", path.display());
+        let denied = ["exec", "edit", "write", "webfetch", "web_search", "mcp__*"]
+            .into_iter()
+            .chain(["Exec(*)", "Fetch(*)", "Write(/**)"])
+            .map(str::to_owned)
+            .chain(SECRETS.map(|place| read(home.path().join(place))))
+            .chain([
+                read(root.join("data/devin/**")),
+                read(home.path().join(".local/share/devin/**")),
+            ]);
+        let off = "exec get_output kill_shell write_to_process edit MultiEdit write apply_patch \
+                   notebook_edit notebook_read web webfetch web_search browser browser_preview \
+                   close_browser_preview browser_tab read_page_content code_search \
+                   find_code_context computer run_subagent read_subagent skill ask_user_question \
+                   exit_plan_mode todo_write request_scope add_workspace_directory mcp_call_tool \
+                   mcp_list_servers mcp_list_tools mcp_read_resource";
+        let expected = json!({
+            "version": 1,
+            "permissions": {
+                "allow": [],
+                "ask": ["Read(/**)"],
+                "deny": denied.collect::<Vec<_>>(),
+            },
+            "disabled_tools": off.split_whitespace().collect::<Vec<_>>(),
+            "subagents_enabled": false,
+            "auto_update": false,
+            "read_config_from": {
+                "agents_standard": false,
+                "cursor": false,
+                "windsurf": false,
+                "claude": false,
+                "copilot": false,
+                "codex": false,
+                "kiro": false,
+                "opencode": false,
+                "zed": false,
+                "cloud": false,
+            },
+        });
+        let settings: Value = serde_json::from_str(&settings(root, &parent)).unwrap();
+        assert_eq!(settings, expected);
         for tool in TOOLS {
-            assert!(!off.iter().any(|t| t == tool), "{tool}");
+            assert!(!off.split_whitespace().any(|off| off == tool), "{tool}");
         }
-        assert_eq!(settings["subagents_enabled"], false);
-        let imports = settings["read_config_from"].as_object().unwrap();
-        assert!(imports.contains_key("cloud") && imports.contains_key("claude"));
-        assert!(imports.values().all(|on| on == false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_path_leads_to_the_login() {
+        use std::os::unix::fs::symlink;
+
+        // Kept elsewhere, in a folder that's a link, and itself a link.
+        let (theirs, session) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let real = |path: &Path| path.canonicalize().unwrap();
+        let (kept, data) = (theirs.path().join("kept"), theirs.path().join("data"));
+        fs::create_dir_all(theirs.path().join("disk/devin")).unwrap();
+        symlink(theirs.path().join("disk"), &data).unwrap();
+        fs::write(&kept, "secret").unwrap();
+        symlink(&kept, data.join(LOGIN)).unwrap();
+        // The session's folder is under a link too, as on macOS.
+        let root = theirs.path().join("session");
+        symlink(session.path(), &root).unwrap();
+        let parent = env_of(&[
+            ("HOME", "/nowhere"),
+            ("XDG_DATA_HOME", data.to_str().unwrap()),
+        ]);
+        prepare(&root, &parent).unwrap();
+
+        let settings = fs::read_to_string(root.join("config/devin/config.json")).unwrap();
+        let settings: Value = serde_json::from_str(&settings).unwrap();
+        let denied: Vec<PathBuf> = settings["permissions"]["deny"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|rule| rule.as_str()?.strip_prefix("Read(")?.strip_suffix(')'))
+            .map(PathBuf::from)
+            .collect();
+        let linked = Path::new("data").join(LOGIN);
+        for path in [
+            root.join(&linked),
+            real(&root).join(&linked),
+            data.join(LOGIN),
+            real(&data).join(LOGIN),
+            real(&kept),
+        ] {
+            assert_eq!(fs::read(&path).unwrap(), b"secret", "it leads there");
+            let covers = |rule: &PathBuf| {
+                if rule.ends_with("**") {
+                    path.starts_with(rule.parent().unwrap())
+                } else {
+                    path == *rule
+                }
+            };
+            assert!(denied.iter().any(covers), "{path:?} isn't in {denied:?}");
+        }
+        // What it's asked to read isn't.
+        let work = real(&root).join(WORK).join("diff/0001.diff");
+        assert!(
+            !denied
+                .iter()
+                .any(|rule| work.starts_with(rule.parent().unwrap()))
+        );
     }
 
     #[test]
@@ -359,8 +473,13 @@ mod tests {
             login(&parent),
             Some(data.path().join("devin/credentials.toml"))
         );
-        // A key does without one.
+        // A key does without one, but not an empty one, nor is that passed
+        // on, to be used instead of a login.
         assert!(can_sign_in(&env_of(&[("WINDSURF_API_KEY", "key")])));
         assert!(!can_sign_in(&env_of(&[("HOME", "/nowhere")])));
+        let empty = env_of(&[("WINDSURF_API_KEY", "")]);
+        assert!(!can_sign_in(&empty));
+        let passed = env(&empty, Path::new("/s"));
+        assert!(!passed.iter().any(|(name, _)| name == API_KEY));
     }
 }
