@@ -261,8 +261,9 @@ can't close its frame. In a session that already has the pull request, only that
 fresh code, then the question. The transcript names the line with its path cleaned.
 
 A turn that reaches its spending limit ends `Capped`, not failed: the reviewer may let it continue
-(`Ask::Continue`), which resumes the session asking it to carry on where it stopped. Claude Code checks
-the limit between steps, so a turn can pass it by one step. What Claude Code reports a turn cost is the
+(`Ask::Continue`), which resumes the session asking it to carry on where it stopped, and telling it that
+what it asked to look up last may not have been. Claude Code checks the limit between steps, so a turn can
+pass it by one step. What Claude Code reports a turn cost is the
 session's total, resumed turns included (seen live): `AgentSession` keeps the last total and gives each
 turn the difference (`Cost`), and the tab shows both once there is more than one turn.
 `AssistReview::close(session)` ends a session: see *What the agent can read* below.
