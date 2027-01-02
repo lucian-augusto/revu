@@ -28,7 +28,7 @@ use tokio::sync::mpsc;
 use self::events::Line;
 use super::process::{Env, Limits, Program, Stop, next_line};
 use super::workdir::{SessionDir, Sessions};
-use crate::domain::{AgentEvent, AgentTurn, AssistError, SessionId, Spend};
+use crate::domain::{AgentEvent, AgentTurn, AssistError, SessionId, Spend, Unit};
 use crate::port::outbound::ReviewAgent;
 
 #[derive(Debug)]
@@ -112,12 +112,13 @@ impl Inner {
         dir: &Arc<SessionDir>,
         tx: &mpsc::Sender<AgentEvent>,
     ) -> Result<Stop, AssistError> {
+        let cap = self.limits.cap_in(Unit::Dollars)?;
         let env = self.env();
         self.program.check(dir.path(), &env).await?;
         let mut command = self.program.command(dir.path(), &env);
         command.args(command::args(
             &turn.prompt.system,
-            self.limits.cap,
+            cap,
             turn.resume.as_ref(),
         ));
         let (child, mut stdin, stdout) = self.program.start(&mut command)?;
@@ -250,7 +251,7 @@ impl Inner {
                 }
             } else if subtype == "error_max_budget_usd" {
                 AgentEvent::Capped {
-                    cap: Spend::dollars(self.limits.cap),
+                    cap: self.limits.cap,
                     total: cost_usd.map(Spend::dollars),
                 }
             } else {

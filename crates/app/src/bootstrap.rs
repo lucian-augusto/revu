@@ -11,7 +11,7 @@ use revu_ai_assistant::adapter::Limits;
 use revu_ai_assistant::adapter::claude_code::ClaudeCode;
 use revu_ai_assistant::adapter::git::GitCheckouts;
 use revu_ai_assistant::application::AssistantService;
-use revu_ai_assistant::domain::CopyLimits;
+use revu_ai_assistant::domain::{CopyLimits, Spend};
 use revu_ai_assistant::port::inbound::AssistReview;
 use revu_ai_assistant::port::outbound::ReviewAgent;
 use revu_github::{ChainTokenSource, GithubClient};
@@ -94,7 +94,7 @@ fn assistant(agent: Arc<dyn ReviewAgent>, checkouts: &Checkouts) -> AssistantSer
 /// The assistant's limits: the config's spending cap, the adapters' time and
 /// tool-use limits.
 fn limits(config: &Assistant) -> Limits {
-    Limits::capped_at(config.max_cost_per_turn.dollars())
+    Limits::capped_at(Spend::dollars(config.max_cost_per_turn.dollars()))
 }
 
 #[cfg(test)]
@@ -147,10 +147,11 @@ mod tests {
 
     #[test]
     fn the_configured_cap_is_the_agents() {
-        assert_eq!(limits(&Assistant::default()), Limits::capped_at(1.0));
+        let unset = limits(&Assistant::default());
+        assert_eq!(unset, Limits::capped_at(Spend::dollars(1.0)));
         let most = Assistant {
             max_cost_per_turn: CostCap::MAX,
         };
-        assert_eq!(limits(&most), Limits::capped_at(20.0));
+        assert_eq!(limits(&most), Limits::capped_at(Spend::dollars(20.0)));
     }
 }

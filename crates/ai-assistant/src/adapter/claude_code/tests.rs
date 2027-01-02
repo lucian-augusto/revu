@@ -17,7 +17,7 @@ const INIT: &str = r#"{"type":"system","subtype":"init","session_id":"s-1","tool
 const DONE: &str = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":2,"total_cost_usd":0.05,"result":"Fine."}"#;
 
 fn limits() -> Limits {
-    Limits::capped_at(2.0)
+    Limits::capped_at(Spend::dollars(2.0))
 }
 
 impl Fake {
@@ -262,7 +262,7 @@ async fn the_spending_limit_is_passed_and_explained() {
     let over = r#"{"type":"result","subtype":"error_max_budget_usd","is_error":true,"num_turns":9,"total_cost_usd":0.31}"#;
     let fake = Fake::new(&prints(&[INIT, over]));
     let short = Limits {
-        cap: 0.25,
+        cap: Spend::dollars(0.25),
         ..limits()
     };
     let events = collect(fake.agent(short).run(turn(None)).unwrap()).await;
@@ -277,6 +277,15 @@ async fn the_spending_limit_is_passed_and_explained() {
         })
     );
     assert!(fake.log("args").contains("--max-budget-usd\n0.25\n"));
+}
+
+#[tokio::test]
+async fn a_cap_in_another_unit_never_runs() {
+    let fake = Fake::new(&prints(&[INIT, DONE]));
+    let other = Limits::capped_at(Spend::acus(0.5));
+    let events = collect(fake.agent(other).run(turn(None)).unwrap()).await;
+    assert!(failure(&events).contains("a cap of 0.5 ACU"), "{events:?}");
+    assert_eq!(fake.log("args"), "", "it never ran a turn");
 }
 
 #[tokio::test]
