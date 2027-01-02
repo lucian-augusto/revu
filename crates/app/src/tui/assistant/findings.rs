@@ -172,7 +172,8 @@ pub fn on_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, 
 /// those whose diff shows the line kept. One is taken; two (`a.rs` renamed
 /// to `b.rs` and `c.rs` to `a.rs`, both showing the line) are refused as
 /// ambiguous. A diff among them that isn't shown stops the look: the line
-/// may be there. Only if no file goes by the path is it tried without
+/// may be there. An added file, and one none of whose lines changed (only
+/// renamed, say), have no old line to show, and are left out. Only if no file goes by the path is it tried without
 /// `project/`, the agent's copy, so a real `project/` folder comes first.
 fn on_old_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, &'static str> {
     let by = |path: &str| -> Vec<&ChangedFile> {
@@ -199,6 +200,16 @@ fn on_old_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, 
     if old.is_empty() {
         return Err("this file is new: it has no old version");
     }
+    // Nor has a file none of whose lines changed (only renamed, say):
+    // GitHub sends it no diff, and it would otherwise stop the look as a
+    // diff that isn't shown.
+    let old: Vec<_> = old.into_iter().filter(|f| !unchanged(f)).collect();
+    if old.is_empty() {
+        return Err(
+            "none of the file's lines changed, only its name or mode: GitHub takes comments only \
+             on the lines it shows",
+        );
+    }
     // The line may be in a diff that isn't shown: nothing to choose from.
     if old.iter().any(|f| !matches!(f.diff, FileDiff::Parsed(_))) {
         return Err("its diff isn't shown here");
@@ -212,6 +223,12 @@ fn on_old_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, 
         ),
         (None, _) => Err(NOT_ON_THE_DIFF),
     }
+}
+
+/// Whether none of `file`'s lines changed: it was only renamed, copied, or
+/// given another mode, and its diff has no line to show.
+fn unchanged(file: &ChangedFile) -> bool {
+    file.additions == 0 && file.deletions == 0
 }
 
 /// The first line of `file`'s diff with an old number in `place`, as a
@@ -1046,6 +1063,41 @@ mod tests {
             on_diff(&pr, &old_place("src/old.rs", 1)),
             Err("its diff isn't shown here")
         );
+    }
+
+    #[test]
+    fn a_file_only_renamed_has_no_lines_and_blocks_none() {
+        // a.rs renamed to b.rs with no edits: GitHub sends no diff.
+        let mut pure = renamed("a.rs", "b.rs", OLD_3);
+        (pure.additions, pure.deletions) = (0, 0);
+        pure.diff = FileDiff::Unavailable;
+        let mut pr = with_deleted();
+        pr.files.push(pure);
+        assert_eq!(
+            on_diff(&pr, &old_place("a.rs", 3)),
+            Err(
+                "none of the file's lines changed, only its name or mode: GitHub takes \
+                 comments only on the lines it shows"
+            )
+        );
+        // c.rs renamed to a.rs, with edits: a.rs:3 (old) is its line.
+        pr.files.push(renamed("c.rs", "a.rs", OLD_3));
+        assert_eq!(
+            on_diff(&pr, &old_place("a.rs", 3)),
+            Ok(on("a.rs", 3, DiffSide::Left))
+        );
+        // A renamed file with edits whose diff GitHub didn't send still
+        // stops the look: the line may be there.
+        let b = pr.files.len() - 2;
+        for (additions, deletions) in [(1, 0), (0, 1)] {
+            pr.files[b].additions = additions;
+            pr.files[b].deletions = deletions;
+            assert_eq!(
+                on_diff(&pr, &old_place("a.rs", 3)),
+                Err("its diff isn't shown here"),
+                "+{additions} -{deletions}"
+            );
+        }
     }
 
     #[test]
