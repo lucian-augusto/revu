@@ -130,10 +130,11 @@ fn same_name(kept: &str, name: &OsStr) -> bool {
     }
 }
 
-/// Whether `text` has `word` as a whole: `--tools` isn't in `--tools-file`.
+/// Whether `text` has `word` as a whole: `--tools` isn't in `--tools-file`,
+/// `--tools_file` or `--tools.file`, but it is in a sentence it ends.
 fn has_word(text: &str, word: &str) -> bool {
-    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
-        .any(|found| found == word)
+    text.split(|c: char| !c.is_ascii_alphanumeric() && !"-_.".contains(c))
+        .any(|found| found.trim_end_matches('.') == word)
 }
 
 /// An agent's program, and the options it must have.
@@ -533,7 +534,9 @@ mod tests {
         use crate::adapter::fake::Script;
 
         let script = Script::new("agent", |_| {
-            "#!/bin/sh\necho '  --tools-file <path>  --mode[=ask] \"dontAsk\", or'\n".into()
+            "#!/bin/sh\necho '  --tools-file <path>  --mode[=ask] \"dontAsk\", or'\n\
+             echo '  --log_file, --log.level  Not with --quiet.'\n"
+                .into()
         });
         let missing = async |options: &'static [&'static str]| {
             let program = Program::new(&script.program, &["--help"], options);
@@ -543,8 +546,9 @@ mod tests {
                 Err(other) => panic!("{other:?}"),
             }
         };
-        assert_eq!(missing(&["--tools-file", "--mode", "dontAsk"]).await, None);
-        for options in [&["--tools"], &["--mod"], &["-file"], &["Ask"]] {
+        let listed = &["--tools-file", "--mode", "dontAsk", "--log_file", "--quiet"];
+        assert_eq!(missing(listed).await, None);
+        for options in [&["--tools"], &["--mod"], &["-file"], &["Ask"], &["--log"]] {
             assert_eq!(missing(options).await.as_deref(), Some(options[0]));
         }
     }
