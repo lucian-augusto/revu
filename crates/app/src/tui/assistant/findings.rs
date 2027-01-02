@@ -51,17 +51,18 @@ impl FindingsMenu {
 }
 
 /// The findings since the assistant last saw a new head: those of the
-/// latest full review that found any, then those of the answers after it.
-/// A finding repeated later (the same number and problem) keeps its place
-/// in the list and takes its latest words. Without such a review, the
-/// answers' findings, oldest first.
+/// latest full review that found any (all its answers, a `Continue` of it
+/// included), then those of the answers after it. A finding repeated later
+/// (the same number and problem) keeps its place in the list and takes its
+/// latest words. Without such a review, the answers' findings, oldest
+/// first.
 fn latest(conversation: &Conversation) -> Vec<Finding> {
     let transcript = conversation.session.transcript();
-    let mut answers: Vec<(bool, Vec<Finding>)> = Vec::new();
-    let mut review = false;
+    let mut answers: Vec<(Option<usize>, Vec<Finding>)> = Vec::new();
+    let mut review = None;
     for (at, entry) in transcript.iter().enumerate().skip(conversation.seen_from) {
         match entry {
-            Entry::You(_) => review = conversation.reviews.contains(&at),
+            Entry::You(_) => review = conversation.review_of(at),
             Entry::Agent(text) => {
                 let found = findings(text);
                 if !found.is_empty() {
@@ -71,7 +72,16 @@ fn latest(conversation: &Conversation) -> Vec<Finding> {
             _ => {}
         }
     }
-    let from = answers.iter().rposition(|(review, _)| *review).unwrap_or(0);
+    let from = answers
+        .iter()
+        .rev()
+        .find_map(|(review, _)| *review)
+        .and_then(|latest| {
+            answers
+                .iter()
+                .position(|(review, _)| *review == Some(latest))
+        })
+        .unwrap_or(0);
     let mut list: Vec<Finding> = Vec::new();
     for finding in answers.into_iter().skip(from).flat_map(|(_, found)| found) {
         let same = |f: &Finding| f.number == finding.number && f.title == finding.title;
@@ -220,7 +230,8 @@ fn pick(app: &mut App) -> Result<(), String> {
         }
         if draft.comments().iter().any(|c| c.anchor == anchor) {
             return Err(format!(
-                "{shown} has your draft already: c on that line, on the Files tab, edits it."
+                "{} has your draft already: c on that line, on the Files tab, edits it.",
+                plain_start(&anchor.to_string(), 200)
             ));
         }
     }
@@ -270,6 +281,10 @@ pub fn draw(frame: &mut Frame, menu: &FindingsMenu, pull_request: &PullRequest) 
                 .map(|place| {
                     let shown = format!(" {place} ");
                     match on_diff(pull_request, place) {
+                        Ok(anchor) if place.last != place.line => {
+                            let text = format!("{shown} (comment on {})", anchor.line);
+                            Line::from(plain_start(&text, columns))
+                        }
                         Ok(_) => Line::from(plain_start(&shown, columns)),
                         Err(why) => {
                             let text = format!("{shown} {why}");
@@ -331,7 +346,7 @@ mod tests {
 - **Fix:** drop one.
 
 **Finding 2, MEDIUM, depends on callers (`src/limits.rs:99`): off the diff.**
-- **What happens:** see `src/other.rs:3` and `lib/limits.rs:13`.
+- **What happens:** see `src/other.rs:3` and `lib/limits.rs:13`; all of `src/limits.rs:10-13`.
 
 **Finding 3, LOW, a style point: names no line.**
 - **Fix:** rename it.
@@ -469,6 +484,11 @@ mod tests {
         );
         // The same name in another folder is another file.
         assert!(shown.contains("lib/limits.rs:13  not a file"), "{shown}");
+        // A range says which of its lines the comment goes on.
+        assert!(
+            shown.contains("src/limits.rs:10-13  (comment on 12)"),
+            "{shown}"
+        );
         press(&mut app, KeyCode::Enter);
         assert!(draft_on(&mut app).is_none());
         assert!(status(&app).starts_with("src/limits.rs:99: not on the diff"));
@@ -547,7 +567,10 @@ mod tests {
         let Effect::Ask { turn, .. } = ask(app, ask_for).unwrap() else {
             panic!("not a turn");
         };
-        let mut events = vec![AgentEvent::Text(text.into())];
+        let mut events = vec![
+            AgentEvent::Started(revu_ai_assistant::domain::SessionId::parse("s-1").unwrap()),
+            AgentEvent::Text(text.into()),
+        ];
         if finish {
             events.push(AgentEvent::Finished {
                 turns: Some(1),
@@ -629,6 +652,96 @@ mod tests {
         press(&mut app, KeyCode::Char('f'));
         assert!(pr_screen(&mut app).assistant.findings.is_none());
         assert_eq!(status(&app), "Wait for the pull request to load.");
+    }
+
+    /// Send `events` to the running turn.
+    fn send(app: &mut App, events: Vec<AgentEvent>) {
+        let turn = app.conversations[&id(42)].turn;
+        for event in events {
+            update(
+                app,
+                Msg::Assistant {
+                    id: id(42),
+                    turn,
+                    event,
+                },
+            );
+        }
+    }
+
+    fn started() -> AgentEvent {
+        AgentEvent::Started(revu_ai_assistant::domain::SessionId::parse("s-1").unwrap())
+    }
+
+    #[test]
+    fn a_review_written_around_a_tool_call_keeps_all_its_findings() {
+        let mut app = reviewed(ANSWER);
+        ask(&mut app, Ask::FullReview).unwrap();
+        send(
+            &mut app,
+            vec![
+                started(),
+                AgentEvent::Text("**Finding 1, HIGH, here: before the tool.**".into()),
+                AgentEvent::ToolUse {
+                    tool: "Read".into(),
+                    detail: "src/limits.rs".into(),
+                },
+                AgentEvent::Text("**Finding 2, LOW, here: after it.**".into()),
+            ],
+        );
+        assert_eq!(titles(&mut app), ["before the tool", "after it"]);
+    }
+
+    #[test]
+    fn a_continued_review_is_one_review() {
+        let mut app = reviewed(ANSWER);
+        ask(&mut app, Ask::FullReview).unwrap();
+        send(
+            &mut app,
+            vec![
+                started(),
+                AgentEvent::Text("Reading…".into()),
+                AgentEvent::Capped {
+                    cap: revu_ai_assistant::domain::Spend::dollars(0.5),
+                    total: None,
+                },
+            ],
+        );
+        turn(
+            &mut app,
+            Ask::Continue,
+            "**Finding 1, LOW, here: only this.**",
+            true,
+        );
+        assert_eq!(titles(&mut app), ["only this"]);
+    }
+
+    #[test]
+    fn a_review_that_failed_before_starting_brought_no_new_head() {
+        let mut app = reviewed(ANSWER);
+        pr_screen(&mut app)
+            .pull_request
+            .as_mut()
+            .unwrap()
+            .details
+            .head_sha = CommitSha::new("4444444444444444444444444444444444444444").unwrap();
+        ask(&mut app, Ask::FullReview).unwrap();
+        send(&mut app, vec![AgentEvent::Failed("couldn't start".into())]);
+        // A follow-up resumes the session that saw the old head.
+        let question = revu_ai_assistant::domain::Question::parse("and?").unwrap();
+        turn(
+            &mut app,
+            Ask::Question(question),
+            "**Finding 4, LOW, here (`src/limits.rs:42`): one line, on the diff.**",
+            true,
+        );
+        press(&mut app, KeyCode::Char('f'));
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(draft_on(&mut app).is_none());
+        assert!(status(&app).starts_with("The pull request changed since"));
     }
 
     #[test]
