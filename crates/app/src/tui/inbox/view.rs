@@ -1015,8 +1015,8 @@ mod tests {
             app
         }
 
-        /// The top border of the list's frame, `width` wide.
-        fn top(app: &App, width: u16) -> String {
+        /// The screen's lines, `width` wide and 12 high.
+        fn screen(app: &App, width: u16) -> Vec<String> {
             let mut terminal = Terminal::new(TestBackend::new(width, 12)).unwrap();
             terminal.draw(|frame| draw(frame, app)).unwrap();
             let buffer = terminal.backend().buffer();
@@ -1026,6 +1026,13 @@ mod tests {
                         .map(|x| buffer[(x, y)].symbol())
                         .collect::<String>()
                 })
+                .collect()
+        }
+
+        /// The top border of the list's frame, `width` wide.
+        fn top(app: &App, width: u16) -> String {
+            screen(app, width)
+                .into_iter()
                 .find(|line| line.contains("Review requested") && line.contains('┌'))
                 .unwrap()
         }
@@ -1159,6 +1166,9 @@ mod tests {
             finished(&mut last, 24);
             let top24 = top(&last, 120);
             assert!(!top24.contains(" AI "), "{top24}");
+            let lines = screen(&last, 120);
+            let row = lines.iter().find(|line| line.contains("acme/api#24 "));
+            assert!(row.is_some_and(|row| row.contains('●')), "{lines:#?}");
 
             let mut below = list(&numbers);
             ask_about(&mut below, 23);
