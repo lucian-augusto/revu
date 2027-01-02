@@ -13,7 +13,8 @@
 - read the description, the changed files and a coloured diff, with existing comments in place;
 - leave inline comments, approve, request changes or comment;
 - start an AI review session (Claude Code) next to the diff and ask follow-up questions.
-  The assistant only reads; you decide what gets posted.
+  The assistant only reads; you decide what gets posted. A finding it reports can start a draft
+  comment on the line it names, which you edit before saving.
 
 > **Status:** early development. See [docs/ROADMAP.md](docs/ROADMAP.md) for what works today.
 

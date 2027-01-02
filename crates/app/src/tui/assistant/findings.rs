@@ -1,0 +1,874 @@
+//! `f` on the *Assistant* tab: the findings of the assistant's latest
+//! review, to turn one into a draft comment on a line it names.
+//!
+//! The finding's whole text fills the draft window, where the reviewer
+//! edits it; nothing is saved before `Ctrl+S` there, and nothing is sent
+//! before the review is. A line is taken only if the diff on screen shows
+//! it, on the commit the assistant reviewed: what the agent wrote is a
+//! claim, and the pull request's author can steer it.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::Frame;
+use ratatui::style::{Color, Style, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Clear, Paragraph};
+use revu_ai_assistant::domain::{Entry, Finding, MAX_FINDINGS, Place, findings};
+use revu_kernel::LineAnchor;
+use revu_pull_requests::domain::{FileDiff, FileStatus, PullRequest};
+
+use super::Conversation;
+use crate::tui::app::{App, Screen, Status};
+use crate::tui::compose::{Compose, DraftLine};
+use crate::tui::view::format::plain_start;
+use crate::tui::view::{ACCENT, centered};
+
+/// The findings list, and the lines of the finding picked from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindingsMenu {
+    pub findings: Vec<Finding>,
+    /// The finding Enter picks.
+    pub cursor: usize,
+    /// The picked finding's lines are listed, and the line Enter picks.
+    pub place: Option<usize>,
+}
+
+impl FindingsMenu {
+    fn finding(&self) -> &Finding {
+        &self.findings[self.cursor]
+    }
+
+    fn move_cursor(&mut self, delta: isize) {
+        let (at, len) = match self.place {
+            Some(place) => (place, self.finding().places.len()),
+            None => (self.cursor, self.findings.len()),
+        };
+        let moved = at.saturating_add_signed(delta).min(len.saturating_sub(1));
+        match &mut self.place {
+            Some(place) => *place = moved,
+            None => self.cursor = moved,
+        }
+    }
+}
+
+/// The findings since the assistant last saw a new head: those of the
+/// latest full review that found any (all its answers, a `Continue` of it
+/// included), then those of the answers after it. A finding repeated later
+/// (the same number and problem) keeps its place in the list and takes its
+/// latest words. Without such a review, the answers' findings, oldest
+/// first.
+fn latest(conversation: &Conversation) -> Vec<Finding> {
+    let transcript = conversation.session.transcript();
+    let mut answers: Vec<(Option<usize>, Vec<Finding>)> = Vec::new();
+    let mut review = None;
+    for (at, entry) in transcript.iter().enumerate().skip(conversation.seen_from) {
+        match entry {
+            Entry::You(_) => review = conversation.review_of(at),
+            Entry::Agent(text) => {
+                let found = findings(text);
+                if !found.is_empty() {
+                    answers.push((review, found));
+                }
+            }
+            _ => {}
+        }
+    }
+    let from = answers
+        .iter()
+        .rev()
+        .find_map(|(review, _)| *review)
+        .and_then(|latest| {
+            answers
+                .iter()
+                .position(|(review, _)| *review == Some(latest))
+        })
+        .unwrap_or(0);
+    let mut list: Vec<Finding> = Vec::new();
+    for finding in answers.into_iter().skip(from).flat_map(|(_, found)| found) {
+        let same = |f: &Finding| f.number == finding.number && f.title == finding.title;
+        match list.iter().position(same) {
+            Some(at) => list[at] = finding,
+            None if list.len() < MAX_FINDINGS => list.push(finding),
+            None => {}
+        }
+    }
+    list
+}
+
+/// `f`: open the list. `Err` says why there's none, for the status bar.
+pub fn open(app: &mut App) -> Result<(), String> {
+    let Screen::PullRequest(screen) = &mut app.screen else {
+        return Ok(());
+    };
+    if screen.pull_request.is_none() {
+        return Err("Wait for the pull request to load.".into());
+    }
+    let found = app
+        .conversations
+        .get(&screen.id)
+        .map(latest)
+        .unwrap_or_default();
+    if found.is_empty() {
+        return Err(
+            "No findings yet: Enter with nothing typed asks the assistant for a review.".into(),
+        );
+    }
+    screen.assistant.findings = Some(FindingsMenu {
+        findings: found,
+        cursor: 0,
+        place: None,
+    });
+    Ok(())
+}
+
+/// Where a comment on `place` attaches: its first line the diff shows, of
+/// the new file (of the old one in a deleted file); why none otherwise. A
+/// place in the old version, `(old)`, is looked for only among the removed
+/// lines, and opens a draft only in a deleted file.
+pub fn on_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, &'static str> {
+    let named = |path: &str| pull_request.files.iter().find(|f| f.path == path);
+    // The agent reads the project's copy under `project/`, and may name its
+    // files that way.
+    let Some(file) =
+        named(&place.path).or_else(|| place.path.strip_prefix("project/").and_then(named))
+    else {
+        return Err("not a file this pull request changes");
+    };
+    let FileDiff::Parsed(patch) = &file.diff else {
+        return Err("its diff isn't shown here");
+    };
+    let lines = || patch.hunks.iter().flat_map(|hunk| &hunk.lines);
+    let named = |n: Option<u32>| n.is_some_and(|n| (place.line..=place.last).contains(&n));
+    let removed = |line: &&revu_pull_requests::domain::DiffLine| {
+        line.new_line().is_none() && named(line.old_line())
+    };
+    // An old version's number is never taken as a line of the new file.
+    if !place.old
+        && let Some(line) = lines().find(|line| named(line.new_line()))
+    {
+        return Ok(line.anchor(&file.path));
+    }
+    if file.status == FileStatus::Removed
+        && let Some(line) = lines().find(removed)
+    {
+        return Ok(line.anchor(&file.path));
+    }
+    if lines().any(|line| removed(&line)) {
+        return Err(
+            "the diff shows it only as a removed line, and only lines of the new file can be \
+             picked: c on the Files tab comments on a removed line",
+        );
+    }
+    Err("not on the diff: GitHub takes comments only on the lines it shows")
+}
+
+/// A key while the list is open.
+pub fn on_key(app: &mut App, key: KeyEvent) {
+    let Screen::PullRequest(screen) = &mut app.screen else {
+        return;
+    };
+    let Some(menu) = &mut screen.assistant.findings else {
+        return;
+    };
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        return;
+    }
+    match key.code {
+        KeyCode::Char('j') | KeyCode::Down => menu.move_cursor(1),
+        KeyCode::Char('k') | KeyCode::Up => menu.move_cursor(-1),
+        KeyCode::Esc | KeyCode::Char('q' | 'f') if menu.place.is_some() => menu.place = None,
+        KeyCode::Esc | KeyCode::Char('q' | 'f') => screen.assistant.findings = None,
+        KeyCode::Enter => {
+            if let Err(why) = pick(app) {
+                app.status = Some(Status::error(why));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Enter: on a finding, list its lines, or open the draft on its only one;
+/// on a line, open the draft there.
+fn pick(app: &mut App) -> Result<(), String> {
+    let Screen::PullRequest(screen) = &mut app.screen else {
+        return Ok(());
+    };
+    let (Some(menu), Some(pull_request)) = (&mut screen.assistant.findings, &screen.pull_request)
+    else {
+        return Ok(());
+    };
+    let finding = menu.finding();
+    let place = match (menu.place, finding.places.as_slice()) {
+        (Some(at), places) => &places[at],
+        (None, []) => {
+            return Err(format!(
+                "Finding {} names no line as path:line: write a draft on the Files tab (c).",
+                finding.number
+            ));
+        }
+        (None, [only]) if on_diff(pull_request, only).is_ok() => only,
+        (None, _) => {
+            menu.place = Some(0);
+            return Ok(());
+        }
+    };
+    let shown = plain_start(&place.to_string(), 200);
+    let anchor = on_diff(pull_request, place).map_err(|why| format!("{shown}: {why}."))?;
+    let head = &pull_request.details.head_sha;
+    let seen = app
+        .conversations
+        .get(&screen.id)
+        .and_then(|c| c.seen_head.as_ref());
+    if seen != Some(head) {
+        return Err(
+            "The pull request changed since the assistant reviewed it, so its lines may have \
+             moved: Enter with nothing typed reviews it as it is now."
+                .into(),
+        );
+    }
+    if let Some(draft) = app.drafts.get(&screen.id) {
+        if draft.is_behind(head) {
+            return Err(format!(
+                "Your drafts are on commit {}, older than this diff: a review comments on one \
+                 commit. D deletes them.",
+                draft.commit().short()
+            ));
+        }
+        if draft.comments().iter().any(|c| c.anchor == anchor) {
+            return Err(format!(
+                "{} has your draft already: c on that line, on the Files tab, edits it.",
+                plain_start(&anchor.to_string(), 200)
+            ));
+        }
+    }
+    let text = finding.text.clone();
+    let line = DraftLine {
+        commit: head.clone(),
+        anchor,
+        editing: None,
+    };
+    screen.assistant.findings = None;
+    screen.draft_window = Some(Compose::draft(screen.id.clone(), line, &text));
+    Ok(())
+}
+
+/// The list over the tab.
+pub fn draw(frame: &mut Frame, menu: &FindingsMenu, pull_request: &PullRequest) {
+    let area = frame.area();
+    let width = area.width.saturating_sub(4).min(100);
+    let columns = usize::from(width.saturating_sub(2));
+    let selected = Style::new().bg(Color::DarkGray).bold();
+    let (title, hint, rows, at): (String, &str, Vec<Line>, usize) = match menu.place {
+        None => {
+            let rows = menu
+                .findings
+                .iter()
+                .map(|finding| {
+                    let head = format!(" {:>2} {:<8} ", finding.number, finding.severity);
+                    let room = columns.saturating_sub(head.chars().count());
+                    Line::from(vec![
+                        Span::styled(head, Style::new().fg(ACCENT).bold()),
+                        Span::raw(plain_start(&finding.title, room)),
+                    ])
+                })
+                .collect();
+            (
+                " The assistant's findings ".into(),
+                " Enter: a draft from it · j/k · Esc ",
+                rows,
+                menu.cursor,
+            )
+        }
+        Some(at) => {
+            let finding = menu.finding();
+            let rows = finding
+                .places
+                .iter()
+                .map(|place| {
+                    let shown = format!(" {place} ");
+                    match on_diff(pull_request, place) {
+                        Ok(anchor) if place.last != place.line => {
+                            let text = format!("{shown} (comment on {})", anchor.line);
+                            Line::from(plain_start(&text, columns))
+                        }
+                        Ok(_) => Line::from(plain_start(&shown, columns)),
+                        Err(why) => {
+                            let text = format!("{shown} {why}");
+                            Line::from(plain_start(&text, columns)).dark_gray()
+                        }
+                    }
+                })
+                .collect();
+            (
+                format!(" Finding {}: the lines it names ", finding.number),
+                " Enter: a draft on it · j/k · Esc: back ",
+                rows,
+                at,
+            )
+        }
+    };
+    let height = (rows.len() as u16 + 2)
+        .min(area.height.saturating_sub(2))
+        .max(3);
+    let shown = usize::from(height - 2);
+    let first = at.saturating_sub(shown.saturating_sub(1));
+    let lines: Vec<Line> = rows
+        .into_iter()
+        .enumerate()
+        .skip(first)
+        .take(shown)
+        .map(|(i, line)| if i == at { line.style(selected) } else { line })
+        .collect();
+    let block = Block::bordered()
+        .title(title)
+        .title_bottom(Line::from(hint).right_aligned())
+        .border_style(Style::new().fg(ACCENT));
+    let area = centered(area, width, height);
+    frame.render_widget(Clear, area);
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+#[cfg(test)]
+mod tests {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use revu_ai_assistant::domain::{AgentEvent, Ask};
+    use revu_kernel::{CommitSha, DiffSide, LineAnchor};
+
+    use super::*;
+    use crate::tui::assistant::ask;
+    use crate::tui::compose::Purpose;
+    use crate::tui::fixtures::{files_app, id, pr_screen, press};
+    use crate::tui::msg::{Effect, Msg};
+    use crate::tui::update::update;
+    use crate::tui::view::draw as draw_app;
+
+    const ANSWER: &str = "\
+**Approve with one change.** See `src/limits.rs:13`.
+
+**Finding 1, LOW, certain from the code (here): `more` runs twice.**
+- **What happens:** `src/limits.rs:14` calls it after `new` (`src/limits.rs:13`).
+- **Fix:** drop one.
+
+**Finding 2, MEDIUM, depends on callers (`src/limits.rs:99`): off the diff.**
+- **What happens:** see `src/other.rs:3` and `lib/limits.rs:13`; all of `src/limits.rs:10-13`.
+
+**Finding 3, LOW, a style point: names no line.**
+- **Fix:** rename it.
+
+**Finding 4, LOW, here (`src/limits.rs:42`): one line, on the diff.**
+- **Fix:** keep `c`.
+";
+
+    /// PR #42 on its *Assistant* tab, after a review that answered `text`.
+    fn reviewed(text: &str) -> App {
+        let mut app = files_app();
+        press(&mut app, KeyCode::Char('3'));
+        let Effect::Ask { turn, .. } = ask(&mut app, Ask::FullReview).unwrap() else {
+            panic!("not a turn");
+        };
+        for event in [
+            AgentEvent::Started(revu_ai_assistant::domain::SessionId::parse("s-1").unwrap()),
+            AgentEvent::Text(text.into()),
+            AgentEvent::Finished {
+                turns: Some(1),
+                total: Some(revu_ai_assistant::domain::Spend::dollars(0.01)),
+            },
+        ] {
+            update(
+                &mut app,
+                Msg::Assistant {
+                    id: id(42),
+                    turn,
+                    event,
+                },
+            );
+        }
+        app
+    }
+
+    fn status(app: &App) -> String {
+        app.status
+            .as_ref()
+            .map_or(String::new(), |s| s.text.clone())
+    }
+
+    fn draft_on(app: &mut App) -> Option<(LineAnchor, String)> {
+        let window = pr_screen(app).draft_window.as_ref()?;
+        let Purpose::Draft(line) = &window.purpose else {
+            panic!("not a draft");
+        };
+        Some((line.anchor.clone(), window.editor.text().to_owned()))
+    }
+
+    fn anchor(line: u32) -> LineAnchor {
+        LineAnchor {
+            path: "src/limits.rs".into(),
+            line,
+            side: DiffSide::Right,
+        }
+    }
+
+    fn screen_text(app: &App) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+        terminal.draw(|frame| draw_app(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn a_finding_becomes_a_draft_on_a_line_it_names_and_nothing_is_sent() {
+        let mut app = reviewed(ANSWER);
+        assert_eq!(press(&mut app, KeyCode::Char('f')), []);
+        let shown = screen_text(&app);
+        assert!(shown.contains("The assistant's findings"), "{shown}");
+        assert!(shown.contains(" 1 LOW      `more` runs twice"), "{shown}");
+
+        // Two lines on the diff: the list of lines, then a pick.
+        assert_eq!(press(&mut app, KeyCode::Enter), []);
+        let shown = screen_text(&app);
+        assert!(shown.contains("Finding 1: the lines it names"), "{shown}");
+        assert!(shown.contains("src/limits.rs:14"), "{shown}");
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(press(&mut app, KeyCode::Enter), []);
+        let (on, text) = draft_on(&mut app).expect("the draft window");
+        assert_eq!(on, anchor(13));
+        assert!(text.starts_with("**Finding 1, LOW,"), "{text}");
+        assert!(text.ends_with("- **Fix:** drop one."), "{text}");
+        assert!(pr_screen(&mut app).assistant.findings.is_none());
+
+        // Saved as any draft: kept, not sent.
+        let saved = update(
+            &mut app,
+            Msg::Key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)),
+        );
+        assert_eq!(saved, []);
+        let draft = &app.drafts[&id(42)];
+        assert_eq!(draft.comments()[0].anchor, anchor(13));
+        assert!(
+            draft.comments()[0]
+                .body
+                .as_str()
+                .contains("`more` runs twice")
+        );
+    }
+
+    #[test]
+    fn a_finding_with_one_line_on_the_diff_opens_the_draft_there() {
+        let mut app = reviewed(ANSWER);
+        press(&mut app, KeyCode::Char('f'));
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(draft_on(&mut app).unwrap().0, anchor(42));
+    }
+
+    #[test]
+    fn lines_off_the_diff_and_findings_without_lines_are_refused_with_the_reason() {
+        let mut app = reviewed(ANSWER);
+        press(&mut app, KeyCode::Char('f'));
+        press(&mut app, KeyCode::Char('j'));
+        // Finding 2: neither line is on the diff, so they're listed with why.
+        press(&mut app, KeyCode::Enter);
+        let shown = screen_text(&app);
+        assert!(
+            shown.contains("src/limits.rs:99  not on the diff"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("src/other.rs:3  not a file this pull"),
+            "{shown}"
+        );
+        // The same name in another folder is another file.
+        assert!(shown.contains("lib/limits.rs:13  not a file"), "{shown}");
+        // A range says which of its lines the comment goes on.
+        assert!(
+            shown.contains("src/limits.rs:10-13  (comment on 12)"),
+            "{shown}"
+        );
+        press(&mut app, KeyCode::Enter);
+        assert!(draft_on(&mut app).is_none());
+        assert!(status(&app).starts_with("src/limits.rs:99: not on the diff"));
+
+        // Esc goes back to the findings; finding 3 names no line.
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+        assert!(draft_on(&mut app).is_none());
+        assert!(
+            status(&app).starts_with("Finding 3 names no line"),
+            "{}",
+            status(&app)
+        );
+        press(&mut app, KeyCode::Esc);
+        assert!(pr_screen(&mut app).assistant.findings.is_none());
+    }
+
+    #[test]
+    fn findings_of_an_older_head_or_beside_older_drafts_are_refused() {
+        let mut app = reviewed(ANSWER);
+        app.conversations.get_mut(&id(42)).unwrap().seen_head =
+            Some(CommitSha::new("1111111111111111111111111111111111111111").unwrap());
+        press(&mut app, KeyCode::Char('f'));
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(draft_on(&mut app).is_none());
+        assert!(status(&app).starts_with("The pull request changed since"));
+
+        let mut app = reviewed(ANSWER);
+        let older = CommitSha::new("2222222222222222222222222222222222222222").unwrap();
+        let mut draft = revu_review::domain::ReviewDraft::new(id(42), older).unwrap();
+        draft.add(
+            anchor(13),
+            revu_review::domain::CommentText::parse("x").unwrap(),
+        );
+        app.drafts.insert(id(42), draft);
+        press(&mut app, KeyCode::Char('f'));
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(draft_on(&mut app).is_none());
+        assert!(status(&app).starts_with("Your drafts are on commit 2222222"));
+    }
+
+    #[test]
+    fn a_line_with_a_draft_already_is_refused() {
+        let mut app = reviewed(ANSWER);
+        let head = pr_screen(&mut app)
+            .pull_request
+            .as_ref()
+            .unwrap()
+            .details
+            .head_sha
+            .clone();
+        let mut draft = revu_review::domain::ReviewDraft::new(id(42), head).unwrap();
+        draft.add(
+            anchor(42),
+            revu_review::domain::CommentText::parse("x").unwrap(),
+        );
+        app.drafts.insert(id(42), draft);
+        press(&mut app, KeyCode::Char('f'));
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(draft_on(&mut app).is_none());
+        assert!(status(&app).starts_with("src/limits.rs:42 has your draft already"));
+    }
+
+    /// A turn asking `ask`, whose answer is `text`; `finish` ends it.
+    fn turn(app: &mut App, ask_for: Ask, text: &str, finish: bool) {
+        let Effect::Ask { turn, .. } = ask(app, ask_for).unwrap() else {
+            panic!("not a turn");
+        };
+        let mut events = vec![
+            AgentEvent::Started(revu_ai_assistant::domain::SessionId::parse("s-1").unwrap()),
+            AgentEvent::Text(text.into()),
+        ];
+        if finish {
+            events.push(AgentEvent::Finished {
+                turns: Some(1),
+                total: None,
+            });
+        }
+        for event in events {
+            update(
+                app,
+                Msg::Assistant {
+                    id: id(42),
+                    turn,
+                    event,
+                },
+            );
+        }
+    }
+
+    fn titles(app: &mut App) -> Vec<String> {
+        press(app, KeyCode::Char('f'));
+        let menu = pr_screen(app).assistant.findings.take();
+        menu.map_or(Vec::new(), |m| {
+            m.findings.into_iter().map(|f| f.title).collect()
+        })
+    }
+
+    const REVIEWS: [&str; 4] = [
+        "`more` runs twice",
+        "off the diff",
+        "names no line",
+        "one line, on the diff",
+    ];
+
+    #[test]
+    fn a_follow_up_adds_to_the_review_and_a_repeated_finding_takes_its_new_words() {
+        let mut app = reviewed(ANSWER);
+        let question = revu_ai_assistant::domain::Question::parse("and?").unwrap();
+        turn(
+            &mut app,
+            Ask::Question(question),
+            "**Finding 2, MEDIUM, depends on callers: off the diff.**\n- more words.\n\n\
+             **Finding 1, HIGH, here: a later one.**",
+            true,
+        );
+        let mut expected = REVIEWS.map(str::to_owned).to_vec();
+        expected.push("a later one".into());
+        assert_eq!(titles(&mut app), expected);
+        press(&mut app, KeyCode::Char('f'));
+        let menu = pr_screen(&mut app).assistant.findings.clone().unwrap();
+        assert!(menu.findings[1].text.ends_with("- more words."));
+    }
+
+    #[test]
+    fn a_review_on_the_same_head_that_found_nothing_keeps_the_last_findings() {
+        // Stopped before it found anything.
+        let mut app = reviewed(ANSWER);
+        turn(&mut app, Ask::FullReview, "Reading…", false);
+        assert_eq!(titles(&mut app), REVIEWS);
+        // Found something: its findings replace the last review's.
+        let mut app = reviewed(ANSWER);
+        turn(
+            &mut app,
+            Ask::FullReview,
+            "**Finding 1, LOW, here: only this.**",
+            true,
+        );
+        assert_eq!(titles(&mut app), ["only this"]);
+    }
+
+    #[test]
+    fn the_list_waits_for_the_pull_request() {
+        // Reopened: the conversation is kept, the pull request loads again.
+        let mut app = reviewed(ANSWER);
+        press(&mut app, KeyCode::Esc);
+        assert!(matches!(app.screen, Screen::Inbox));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('3'));
+        assert!(pr_screen(&mut app).pull_request.is_none());
+        press(&mut app, KeyCode::Char('f'));
+        assert!(pr_screen(&mut app).assistant.findings.is_none());
+        assert_eq!(status(&app), "Wait for the pull request to load.");
+    }
+
+    /// Send `events` to the running turn.
+    fn send(app: &mut App, events: Vec<AgentEvent>) {
+        let turn = app.conversations[&id(42)].turn;
+        for event in events {
+            update(
+                app,
+                Msg::Assistant {
+                    id: id(42),
+                    turn,
+                    event,
+                },
+            );
+        }
+    }
+
+    fn started() -> AgentEvent {
+        AgentEvent::Started(revu_ai_assistant::domain::SessionId::parse("s-1").unwrap())
+    }
+
+    #[test]
+    fn a_review_written_around_a_tool_call_keeps_all_its_findings() {
+        let mut app = reviewed(ANSWER);
+        ask(&mut app, Ask::FullReview).unwrap();
+        send(
+            &mut app,
+            vec![
+                started(),
+                AgentEvent::Text("**Finding 1, HIGH, here: before the tool.**".into()),
+                AgentEvent::ToolUse {
+                    tool: "Read".into(),
+                    detail: "src/limits.rs".into(),
+                },
+                AgentEvent::Text("**Finding 2, LOW, here: after it.**".into()),
+            ],
+        );
+        assert_eq!(titles(&mut app), ["before the tool", "after it"]);
+    }
+
+    #[test]
+    fn a_continued_review_is_one_review() {
+        let mut app = reviewed(ANSWER);
+        ask(&mut app, Ask::FullReview).unwrap();
+        send(
+            &mut app,
+            vec![
+                started(),
+                AgentEvent::Text("Reading…".into()),
+                AgentEvent::Capped {
+                    cap: revu_ai_assistant::domain::Spend::dollars(0.5),
+                    total: None,
+                },
+            ],
+        );
+        turn(
+            &mut app,
+            Ask::Continue,
+            "**Finding 1, LOW, here: only this.**",
+            true,
+        );
+        assert_eq!(titles(&mut app), ["only this"]);
+    }
+
+    #[test]
+    fn a_review_that_failed_before_starting_brought_no_new_head() {
+        let mut app = reviewed(ANSWER);
+        pr_screen(&mut app)
+            .pull_request
+            .as_mut()
+            .unwrap()
+            .details
+            .head_sha = CommitSha::new("4444444444444444444444444444444444444444").unwrap();
+        ask(&mut app, Ask::FullReview).unwrap();
+        send(&mut app, vec![AgentEvent::Failed("couldn't start".into())]);
+        // A follow-up resumes the session that saw the old head.
+        let question = revu_ai_assistant::domain::Question::parse("and?").unwrap();
+        turn(
+            &mut app,
+            Ask::Question(question),
+            "**Finding 4, LOW, here (`src/limits.rs:42`): one line, on the diff.**",
+            true,
+        );
+        press(&mut app, KeyCode::Char('f'));
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(draft_on(&mut app).is_none());
+        assert!(status(&app).starts_with("The pull request changed since"));
+    }
+
+    #[test]
+    fn findings_from_before_a_new_head_are_not_listed() {
+        let mut app = reviewed("No findings here.");
+        assert_eq!(titles(&mut app), Vec::<String>::new());
+        assert!(status(&app).starts_with("No findings yet"));
+
+        let mut app = reviewed(ANSWER);
+        pr_screen(&mut app)
+            .pull_request
+            .as_mut()
+            .unwrap()
+            .details
+            .head_sha = CommitSha::new("3333333333333333333333333333333333333333").unwrap();
+        turn(&mut app, Ask::FullReview, "All fine now.", true);
+        assert_eq!(titles(&mut app), Vec::<String>::new());
+    }
+
+    /// PR #42's files and a deleted one, `gone.rs`.
+    fn with_deleted() -> revu_pull_requests::domain::PullRequest {
+        let mut pr = crate::tui::fixtures::with_files(42);
+        pr.files.push(crate::tui::fixtures::file(
+            "gone.rs",
+            revu_pull_requests::domain::FileStatus::Removed,
+            crate::tui::fixtures::parsed("@@ -1,2 +0,0 @@\n-a\n-b"),
+        ));
+        pr
+    }
+
+    #[test]
+    fn an_old_line_is_looked_for_only_among_the_removed_ones() {
+        let pr = with_deleted();
+        let at = |path: &str, line, old| {
+            on_diff(
+                &pr,
+                &Place {
+                    path: path.into(),
+                    line,
+                    last: line,
+                    old,
+                },
+            )
+        };
+        // Line 15 of the new file is on the diff; the old file's 15 isn't.
+        assert_eq!(at("src/limits.rs", 15, false), Ok(anchor(15)));
+        let why = at("src/limits.rs", 15, true).unwrap_err();
+        assert!(why.starts_with("not on the diff"), "{why}");
+        // The old file's 13 is a removed line: said so, as for any.
+        let why = at("src/limits.rs", 13, true).unwrap_err();
+        assert!(
+            why.ends_with("c on the Files tab comments on a removed line"),
+            "{why}"
+        );
+        // In a deleted file, it opens on the removed line.
+        let removed = LineAnchor {
+            path: "gone.rs".into(),
+            line: 2,
+            side: DiffSide::Left,
+        };
+        assert_eq!(at("gone.rs", 2, true), Ok(removed));
+    }
+
+    #[test]
+    fn an_old_line_the_new_file_also_shows_opens_no_draft() {
+        let mut app =
+            reviewed("**Finding 1, LOW, here (`src/limits.rs:15` (old)): the old closing brace.**");
+        press(&mut app, KeyCode::Char('f'));
+        press(&mut app, KeyCode::Enter);
+        // One place, off the diff: listed with why, not opened on new line 15.
+        assert!(draft_on(&mut app).is_none());
+        let shown = screen_text(&app);
+        assert!(
+            shown.contains("src/limits.rs:15 (old)  not on the diff"),
+            "{shown}"
+        );
+        press(&mut app, KeyCode::Enter);
+        assert!(draft_on(&mut app).is_none());
+        assert!(
+            status(&app).starts_with("src/limits.rs:15 (old): not on the diff"),
+            "{}",
+            status(&app)
+        );
+    }
+
+    #[test]
+    fn a_place_is_matched_on_the_diff_by_its_range_its_copy_and_a_deleted_file() {
+        let pr = with_deleted();
+        let at = |path: &str, line, last| {
+            on_diff(
+                &pr,
+                &Place {
+                    path: path.into(),
+                    line,
+                    last,
+                    old: false,
+                },
+            )
+        };
+        // A range from above the hunk: its first line the diff shows.
+        assert_eq!(at("src/limits.rs", 5, 13), Ok(anchor(12)));
+        assert!(at("src/limits.rs", 5, 11).is_err());
+        // As the agent's copy names it.
+        assert_eq!(at("project/src/limits.rs", 13, 13), Ok(anchor(13)));
+        assert!(at("project/gone.rs/x", 1, 1).is_err());
+        // A deleted file's lines are the old ones.
+        let old = LineAnchor {
+            path: "gone.rs".into(),
+            line: 2,
+            side: DiffSide::Left,
+        };
+        assert_eq!(at("gone.rs", 2, 2), Ok(old));
+        // Elsewhere a removed line isn't taken, and that's what it says.
+        let why = at("src/limits.rs", 40, 40).unwrap_err();
+        assert!(
+            why.starts_with("the diff shows it only as a removed line"),
+            "{why}"
+        );
+        assert!(
+            at("src/limits.rs", 60, 60)
+                .unwrap_err()
+                .starts_with("not on the diff")
+        );
+    }
+}
