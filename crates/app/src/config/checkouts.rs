@@ -42,13 +42,9 @@ pub(super) fn read(entries: &[Entry], home: Option<&Path>) -> anyhow::Result<Che
             .repo
             .parse()
             .context("in [[checkouts]] repo (owner/name)")?;
-        // GitHub ignores case in names, so two entries that differ only in
-        // case name one repository.
-        let same = |(name, _): &&(RepoName, PathBuf)| {
-            name.owner().eq_ignore_ascii_case(repo.owner())
-                && name.name().eq_ignore_ascii_case(repo.name())
-        };
-        if clones.iter().any(|clone| same(&clone)) {
+        // Names compare without regard to case, as GitHub's do: two entries
+        // that differ only in case name one repository.
+        if clones.iter().any(|(name, _)| *name == repo) {
             bail!("in [[checkouts]]: {repo} has more than one entry");
         }
         let path = full_path(&entry.path, home)
