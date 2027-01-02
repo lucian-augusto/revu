@@ -17,13 +17,13 @@ use tokio::sync::{OnceCell, mpsc};
 use tokio::time::{Instant, sleep_until, timeout};
 
 use super::workdir::SessionDir;
-use crate::domain::{AgentEvent, AssistError};
+use crate::domain::{AgentEvent, AssistError, Spend, Unit};
 
 /// How far one turn may go.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Limits {
     /// Spending, in the unit the agent reports.
-    pub cap: f64,
+    pub cap: Spend,
     /// From start to finish; then revu stops it.
     pub time: Duration,
     /// Tool uses (each file read or search); past it revu stops it.
@@ -32,12 +32,25 @@ pub struct Limits {
 
 impl Limits {
     /// Up to `cap`, 15 minutes and 100 tool uses.
-    pub fn capped_at(cap: f64) -> Self {
+    pub fn capped_at(cap: Spend) -> Self {
         Self {
             cap,
             time: Duration::from_secs(15 * 60),
             tool_uses: 100,
         }
+    }
+
+    /// The cap's amount, for an agent that counts in `unit`. An error if
+    /// it's in another: held to that, the agent could spend more than the
+    /// reviewer allowed.
+    pub fn cap_in(&self, unit: Unit) -> Result<f64, AssistError> {
+        if self.cap.unit != unit {
+            return Err(AssistError::Start(format!(
+                "revu can't hold it to a cap of {}: it counts in another unit.",
+                self.cap
+            )));
+        }
+        Ok(self.cap.amount)
     }
 }
 
@@ -130,10 +143,11 @@ fn same_name(kept: &str, name: &OsStr) -> bool {
     }
 }
 
-/// Whether `text` has `word` as a whole: `--tools` isn't in `--tools-file`.
+/// Whether `text` has `word` as a whole: `--tools` isn't in `--tools-file`,
+/// `--tools_file` or `--tools.file`, but it is in a sentence it ends.
 fn has_word(text: &str, word: &str) -> bool {
-    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
-        .any(|found| found == word)
+    text.split(|c: char| !c.is_ascii_alphanumeric() && !"-_.".contains(c))
+        .any(|found| found.trim_end_matches('.') == word)
 }
 
 /// An agent's program, and the options it must have.
@@ -533,7 +547,9 @@ mod tests {
         use crate::adapter::fake::Script;
 
         let script = Script::new("agent", |_| {
-            "#!/bin/sh\necho '  --tools-file <path>  --mode[=ask] \"dontAsk\", or'\n".into()
+            "#!/bin/sh\necho '  --tools-file <path>  --mode[=ask] \"dontAsk\", or'\n\
+             echo '  --log_file, --log.level  Not with --quiet.'\n"
+                .into()
         });
         let missing = async |options: &'static [&'static str]| {
             let program = Program::new(&script.program, &["--help"], options);
@@ -543,8 +559,9 @@ mod tests {
                 Err(other) => panic!("{other:?}"),
             }
         };
-        assert_eq!(missing(&["--tools-file", "--mode", "dontAsk"]).await, None);
-        for options in [&["--tools"], &["--mod"], &["-file"], &["Ask"]] {
+        let listed = &["--tools-file", "--mode", "dontAsk", "--log_file", "--quiet"];
+        assert_eq!(missing(listed).await, None);
+        for options in [&["--tools"], &["--mod"], &["-file"], &["Ask"], &["--log"]] {
             assert_eq!(missing(options).await.as_deref(), Some(options[0]));
         }
     }

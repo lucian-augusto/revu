@@ -565,8 +565,9 @@ their Devin account: a personal `AGENTS.md` doesn't belong in a review. What the
 - **No project's settings either.** `devin` looks for a project from where it runs up to the nearest `.git`. As a
   session opens, it runs the commands set in the `.devin` folders on that path (hooks, MCP servers) without asking, and
   takes their rules and skills (seen). Its workspace trust setting doesn't stop `devin acp` from doing so (seen), and no
-  other option was found that does. A `.cognition` folder is the same by another name, which its docs leave out: where
-  there's no `.devin`, the commands in it run (seen), so what follows is about both. So revu leaves it none to find:
+  other option was found that does. A `.cognition` folder is the same by another name, which its docs leave out: its
+  skills and subagents are always taken, and its commands run where there's no `.devin` (seen). So what follows is about
+  both. So revu leaves it none to find:
   - The session's folder has an empty `.git`, where the search ends. Without it, the search reaches the temporary
     folder, which on Linux every user of the machine can write to.
   - With a checkout (4e), the copy holds the pull request's files, so its author could add a `.devin`. The copy is in
@@ -604,6 +605,8 @@ their Devin account: a personal `AGENTS.md` doesn't belong in a review. What the
   - So a reviewer whose organization requires a plugin with hooks or servers can't use Devin in revu.
 - **Its login** is a link to the reviewer's `credentials.toml`. revu never reads or copies it, and a crash leaves only
   the link behind. Without one (and without `WINDSURF_API_KEY`) the turn says how to sign in.
+  - The agent can't read it: revu allows reads only in `work/`, once links are resolved. As a second line, every path to
+    it is denied by name: `devin`'s data folder, the reviewer's and the session's, and where each of them leads.
   - `devin` doesn't seem to renew it by itself: on the owner's machine the file hasn't changed in two months of use. If
     one did, by putting a new file in the link's place, a real login would be in the session's folder, and closing the
     session would delete it. So after each turn the adapter checks that the link is still one, and tells the reviewer if

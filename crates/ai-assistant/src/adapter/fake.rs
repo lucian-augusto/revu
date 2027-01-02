@@ -72,6 +72,8 @@ impl Script {
             .args(["-o", "stat=", "-p", pid])
             .output()
             .unwrap();
+        // A `ps` that can't tell says nothing of the process either.
+        assert!(ps.stderr.is_empty(), "{ps:?}");
         let state = String::from_utf8_lossy(&ps.stdout);
         matches!(state.trim().chars().next(), None | Some('Z'))
     }
