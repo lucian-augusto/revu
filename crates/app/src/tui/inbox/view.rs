@@ -1150,6 +1150,24 @@ mod tests {
         }
 
         #[test]
+        fn the_last_row_in_view_has_its_mark_and_the_next_one_the_note() {
+            // 12 lines: the tabs, the frame's borders, its header and the
+            // status bar leave 7 rows, #30 down to #24, the newest first.
+            let numbers: Vec<u64> = (1..=30).collect();
+            let mut last = list(&numbers);
+            ask_about(&mut last, 24);
+            finished(&mut last, 24);
+            let top24 = top(&last, 120);
+            assert!(!top24.contains(" AI "), "{top24}");
+
+            let mut below = list(&numbers);
+            ask_about(&mut below, 23);
+            finished(&mut below, 23);
+            let top23 = top(&below, 120);
+            assert!(top23.contains(" AI ● acme/api#23 "), "{top23}");
+        }
+
+        #[test]
         fn looking_at_its_tab_clears_it() {
             let mut app = list(&[1]);
             ask_about(&mut app, 7);
