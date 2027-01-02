@@ -259,11 +259,11 @@ fn places(line: &str, into: &mut Vec<Place>) {
     // Code spans are the odd parts between backticks, each followed by the
     // text after it; a backtick never closed starts none.
     let parts: Vec<&str> = line.split('`').collect();
-    for pair in parts[1..].chunks_exact(2) {
+    let (pairs, _) = parts[1..].as_chunks::<2>();
+    for &[span, after] in pairs {
         if into.len() == MAX_PLACES {
             return;
         }
-        let (span, after) = (pair[0], pair[1]);
         let (span, inside) = match span.strip_suffix(OLD) {
             Some(rest) => (rest.strip_suffix(' ').unwrap_or(rest), true),
             None => (span, false),
