@@ -62,11 +62,50 @@ fn is_valid_segment(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// `owner/name` of a hosted repository.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// `owner/name` of a hosted repository. Equal, hashed and ordered without
+/// regard to ASCII case, as GitHub's names are (they're ASCII, checked
+/// here): `Acme/API` is `acme/api`. Shown as written.
+#[derive(Debug, Clone)]
 pub struct RepoName {
     owner: String,
     name: String,
+}
+
+/// A name's bytes as compared: without regard to case.
+fn folded(text: &str) -> impl Iterator<Item = u8> + '_ {
+    text.bytes().map(|b| b.to_ascii_lowercase())
+}
+
+impl PartialEq for RepoName {
+    fn eq(&self, other: &Self) -> bool {
+        self.owner.eq_ignore_ascii_case(&other.owner) && self.name.eq_ignore_ascii_case(&other.name)
+    }
+}
+
+impl Eq for RepoName {}
+
+impl std::hash::Hash for RepoName {
+    /// As [`PartialEq`] compares: two spellings of a name hash alike.
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // `/` is in neither part, so it keeps where the owner ends.
+        for b in folded(&self.owner).chain([b'/']).chain(folded(&self.name)) {
+            state.write_u8(b);
+        }
+    }
+}
+
+impl Ord for RepoName {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        folded(&self.owner)
+            .cmp(folded(&other.owner))
+            .then_with(|| folded(&self.name).cmp(folded(&other.name)))
+    }
+}
+
+impl PartialOrd for RepoName {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl RepoName {
@@ -293,6 +332,52 @@ impl fmt::Display for LineAnchor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hash_of(value: &impl std::hash::Hash) -> u64 {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        BuildHasherDefault::<DefaultHasher>::default().hash_one(value)
+    }
+
+    #[test]
+    fn names_are_one_whatever_their_case_as_on_github() {
+        let typed: PullRequestRef = "Acme/API#7".parse().unwrap();
+        let listed: PullRequestRef = "acme/api#7".parse().unwrap();
+        assert_eq!(typed, listed);
+        assert_eq!(hash_of(&typed), hash_of(&listed));
+        assert_eq!(typed.cmp(&listed), std::cmp::Ordering::Equal);
+        assert_eq!(typed.repo(), listed.repo());
+        assert_eq!(hash_of(typed.repo()), hash_of(listed.repo()));
+        // Shown as written.
+        assert_eq!(typed.to_string(), "Acme/API#7");
+        assert_eq!(typed.repo().owner(), "Acme");
+    }
+
+    #[test]
+    fn other_names_and_numbers_still_differ() {
+        let one: PullRequestRef = "acme/api#7".parse().unwrap();
+        for other in ["acme/api#8", "acme/apis#7", "acme-x/api#7", "ACME/web#7"] {
+            let other: PullRequestRef = other.parse().unwrap();
+            assert_ne!(one, other, "{other}");
+            assert_ne!(one.cmp(&other), std::cmp::Ordering::Equal, "{other}");
+        }
+        // Where the owner ends counts: "ab/c" isn't "a/bc".
+        let ab: RepoName = "ab/c".parse().unwrap();
+        let a: RepoName = "a/bc".parse().unwrap();
+        assert_ne!(ab, a);
+        // Nor do they hash alike, which would put them in one bucket.
+        assert_ne!(hash_of(&ab), hash_of(&a));
+    }
+
+    #[test]
+    fn names_sort_without_regard_to_case() {
+        let mut names: Vec<RepoName> = ["acme/web", "Acme/api", "beta/x", "ACME/cli"]
+            .iter()
+            .map(|n| n.parse().unwrap())
+            .collect();
+        names.sort();
+        let sorted: Vec<String> = names.iter().map(ToString::to_string).collect();
+        assert_eq!(sorted, ["Acme/api", "ACME/cli", "acme/web", "beta/x"]);
+    }
 
     #[test]
     fn parses_repo_names() {

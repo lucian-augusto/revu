@@ -1373,6 +1373,56 @@ mod tests {
         }
 
         #[test]
+        fn a_name_typed_in_another_case_is_the_rows_pull_request() {
+            use revu_kernel::PullRequestRef;
+            use revu_review::domain::ReviewDraft;
+
+            use crate::tui::fixtures::pull_request;
+
+            let mut app = list(&[7]);
+            // GitHub's spelling is on the row; the reviewer typed another.
+            let typed: PullRequestRef = "Acme/API#7".parse().unwrap();
+            let url = WebUrl::pull_request("github.com", &typed).unwrap();
+            app.open(typed.clone(), url);
+            update(
+                &mut app,
+                Msg::PullRequestLoaded {
+                    id: typed.clone(),
+                    result: Ok(Box::new(pull_request(7))),
+                },
+            );
+            assistant::ask(&mut app, Ask::FullReview).unwrap();
+            let head = pull_request(7).details.head_sha;
+            app.drafts.insert(
+                typed.clone(),
+                ReviewDraft::new(typed.clone(), head).unwrap(),
+            );
+            press(&mut app, KeyCode::Char('q'));
+            let ended = AgentEvent::Finished {
+                turns: None,
+                total: None,
+            };
+            update(
+                &mut app,
+                Msg::Assistant {
+                    id: typed,
+                    turn: 1,
+                    event: ended,
+                },
+            );
+
+            // The row's conversation and drafts.
+            assert!(app.conversations.contains_key(&id(7)));
+            assert!(app.drafts.contains_key(&id(7)));
+            // Its mark on the row, not on the border as if it had none.
+            let top = top(&app, 120);
+            assert!(!top.contains(" AI "), "{top}");
+            let lines = screen(&app, 120);
+            let row = lines.iter().find(|line| line.contains("acme/api#7 "));
+            assert!(row.is_some_and(|row| row.contains('●')), "{lines:#?}");
+        }
+
+        #[test]
         fn looking_at_its_tab_clears_it() {
             let mut app = list(&[1]);
             ask_about(&mut app, 7);
