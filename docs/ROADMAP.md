@@ -127,8 +127,9 @@ Claude asks the owner first.
 - [x] turn an AI finding into a draft inline comment: `f` on the *Assistant* tab lists the findings of the
       latest review, as the review guide lays them out; one of the lines a finding names (`path:line`), if
       the diff shows it on the commit the assistant reviewed, gets a draft holding the whole finding, which
-      the reviewer edits and saves. A line written `path:line (old)` is a removed one, and its draft goes
-      on the diff's old side. Nothing is added to the text, and nothing is saved or sent on its own
+      the reviewer edits and saves. A line written `path:line (old)` is the old version's: a removed line's
+      draft goes on the diff's old side, an unchanged line's on its new number, and a renamed file may be
+      named by its former path. Nothing is added to the text, and nothing is saved or sent on its own
 - [ ] syntax highlighting in diffs (`syntect`)
 - [ ] `$EDITOR` for long comments
 - [ ] persist drafts to disk (a new `DraftStore` port + file adapter)
