@@ -346,10 +346,11 @@ fn shared_folders(before: &str, path: &str) -> usize {
 
 /// Whether an agent may load what has this name, or is in a folder with
 /// it, as instructions or settings, in any case: Claude Code's, then
-/// Devin's. Its folders come first, as no setting turns them off:
-/// `.cognition`, which its docs leave out, is what it reads where there's no
-/// `.devin`. The files are its standard rules. What it takes from other
-/// tools' folders, its adapter turns off.
+/// Devin's. Its folders come first, as no setting turns them off. One of
+/// them its docs leave out: from `.cognition` it takes skills and subagents
+/// whatever else is there, and runs its commands if there's no `.devin`.
+/// The files are its standard rules. What it takes from other tools'
+/// folders, its adapter turns off.
 fn is_agent_config(name: &str) -> bool {
     [
         ".claude",
