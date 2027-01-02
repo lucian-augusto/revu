@@ -473,6 +473,9 @@ no second, weaker setup.
   file; each remark with its author, role and time) and the changed files with their diffs. Whether a thread
   was resolved or is outdated is read (GraphQL, §6) and shown on the Files tab, but the agent isn't told yet
   (#117).
+- **Each line of a diff comes after its number**: the one the *Files* tab shows, in the new version of the file, or in
+  the old one for a removed line. An agent left to count from a hunk's header gets it wrong: in a live review Devin
+  pointed to lines up to 38 off. revu writes the numbers, so nothing in the pull request can change one.
 - Diffs past a budget (200 KB) go into files the agent reads, framed the same way. revu names them
   (`diff/0001.diff`, by position): a path from the PR never becomes a file name. A discussion past 100 KB goes
   into `discussion.txt` the same way.
