@@ -14,7 +14,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use revu_ai_assistant::domain::{Entry, Finding, MAX_FINDINGS, Place, findings};
 use revu_kernel::LineAnchor;
-use revu_pull_requests::domain::{FileDiff, FileStatus, PullRequest};
+use revu_pull_requests::domain::{DiffLine, FileDiff, FileStatus, PullRequest};
 
 use super::Conversation;
 use crate::tui::app::{App, Screen, Status};
@@ -121,29 +121,18 @@ pub fn open(app: &mut App) -> Result<(), String> {
 }
 
 /// Where a comment on `place` attaches: its first line the diff shows, of
-/// the new file; why none otherwise. A place in the old version, `(old)`,
-/// is looked for only among the old version's numbers, never the new
-/// file's: on a removed line the comment goes on the old side, as on any
-/// line of a deleted file, which has no new side; on an unchanged line, on
-/// the same line's new number, where `c` would put it. A plain number that
-/// only a removed line has isn't taken: it could be either version's. An
-/// `(old)` place may name a renamed file by its former path; the comment
-/// goes on the file as it is named now, as GitHub takes it.
+/// the new file; why none otherwise. A plain number that only a removed
+/// line has isn't taken: it could be either version's. A place in the old
+/// version, `(old)`, is looked for as [`on_old_diff`] says.
 pub fn on_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, &'static str> {
+    if place.old {
+        return on_old_diff(pull_request, place);
+    }
     let named = |path: &str| pull_request.files.iter().find(|f| f.path == path);
-    // The old version of a renamed file had its former path. A file's
-    // current path goes first: another file may have taken the old one.
-    let formerly = |path: &str| {
-        pull_request
-            .files
-            .iter()
-            .find(|f| f.previous_path.as_deref() == Some(path))
-    };
     // The agent reads the project's copy under `project/`, and may name its
     // files that way.
-    let Some(file) = named(&place.path)
-        .or_else(|| place.path.strip_prefix("project/").and_then(named))
-        .or_else(|| formerly(&place.path).filter(|_| place.old))
+    let Some(file) =
+        named(&place.path).or_else(|| place.path.strip_prefix("project/").and_then(named))
     else {
         return Err("not a file this pull request changes");
     };
@@ -152,19 +141,11 @@ pub fn on_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, 
     };
     let lines = || patch.hunks.iter().flat_map(|hunk| &hunk.lines);
     let named = |n: Option<u32>| n.is_some_and(|n| (place.line..=place.last).contains(&n));
-    let removed = |line: &&revu_pull_requests::domain::DiffLine| {
-        line.new_line().is_none() && named(line.old_line())
-    };
-    if place.old {
-        // An old version's number is never taken as a line of the new file.
-        return lines()
-            .find(|line| named(line.old_line()))
-            .map(|line| line.anchor(&file.path))
-            .ok_or(NOT_ON_THE_DIFF);
-    }
+    let removed = |line: &&DiffLine| line.new_line().is_none() && named(line.old_line());
     if let Some(line) = lines().find(|line| named(line.new_line())) {
         return Ok(line.anchor(&file.path));
     }
+    // A deleted file has no new side: its lines are the old ones.
     if file.status == FileStatus::Removed
         && let Some(line) = lines().find(removed)
     {
@@ -177,6 +158,55 @@ pub fn on_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, 
         );
     }
     Err(NOT_ON_THE_DIFF)
+}
+
+/// Where a comment on an `(old)` place attaches. Its numbers are the old
+/// version's, never taken as the new file's: on a removed line the comment
+/// goes on the old side, on an unchanged one on the same line's new number,
+/// where `c` would put it.
+///
+/// The old version may have had another path: a renamed file is named by
+/// its former path too, and the comment goes on the file as GitHub names it
+/// now. So two files can answer to one path (`a.rs` renamed to `b.rs`, and
+/// `c.rs` to `a.rs`): the place is taken only if the diff shows its line in
+/// just one of them, and refused as ambiguous otherwise.
+fn on_old_diff(pull_request: &PullRequest, place: &Place) -> Result<LineAnchor, &'static str> {
+    // The agent reads the project's copy under `project/`, and may name its
+    // files that way.
+    let paths = [
+        Some(place.path.as_str()),
+        place.path.strip_prefix("project/"),
+    ];
+    let answers = |path: &str| paths.iter().flatten().any(|p| *p == path);
+    let files: Vec<_> = pull_request
+        .files
+        .iter()
+        .filter(|f| answers(&f.path) || f.previous_path.as_deref().is_some_and(answers))
+        .collect();
+    if files.is_empty() {
+        return Err("not a file this pull request changes");
+    }
+    let named = |n: Option<u32>| n.is_some_and(|n| (place.line..=place.last).contains(&n));
+    let mut shown = files.iter().filter_map(|file| match &file.diff {
+        FileDiff::Parsed(patch) => patch
+            .hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .find(|line| named(line.old_line()))
+            .map(|line| line.anchor(&file.path)),
+        _ => None,
+    });
+    match (shown.next(), shown.next()) {
+        (Some(anchor), None) => Ok(anchor),
+        (Some(_), Some(_)) => Err(
+            "it names two files of this pull request, one by its former path: c on the Files \
+             tab comments on the line you mean",
+        ),
+        (None, _) if files.iter().all(|f| !matches!(f.diff, FileDiff::Parsed(_))) => {
+            Err("its diff isn't shown here")
+        }
+        (None, _) => Err(NOT_ON_THE_DIFF),
+    }
 }
 
 const NOT_ON_THE_DIFF: &str = "not on the diff: GitHub takes comments only on the lines it shows";
@@ -853,55 +883,110 @@ mod tests {
         assert_eq!(at("gone.rs", 2, true), Ok(removed));
     }
 
+    /// A renamed file, `from` now named `to`, whose diff is `patch`.
+    fn renamed(from: &str, to: &str, patch: &str) -> revu_pull_requests::domain::ChangedFile {
+        let mut file = crate::tui::fixtures::file(
+            to,
+            revu_pull_requests::domain::FileStatus::Renamed,
+            crate::tui::fixtures::parsed(patch),
+        );
+        file.previous_path = Some(from.into());
+        file
+    }
+
+    fn old_place(path: &str, line: u32) -> Place {
+        Place {
+            path: path.into(),
+            line,
+            last: line,
+            old: true,
+        }
+    }
+
+    fn on(path: &str, line: u32, side: DiffSide) -> LineAnchor {
+        LineAnchor {
+            path: path.into(),
+            line,
+            side,
+        }
+    }
+
     #[test]
     fn an_old_line_of_a_renamed_file_may_name_its_former_path() {
         let mut pr = with_deleted();
-        let mut moved = crate::tui::fixtures::file(
+        // Old 3 removed; old 4 unchanged, as new 11.
+        pr.files.push(renamed(
+            "src/was.rs",
             "src/moved.rs",
-            revu_pull_requests::domain::FileStatus::Renamed,
-            crate::tui::fixtures::parsed("@@ -3,2 +3,2 @@\n-x\n+y\n z"),
-        );
-        moved.previous_path = Some("src/was.rs".into());
-        pr.files.push(moved);
-        let at = |path: &str, line, old| {
-            on_diff(
-                &pr,
-                &Place {
-                    path: path.into(),
-                    line,
-                    last: line,
-                    old,
-                },
-            )
-        };
-        let on = |line, side| LineAnchor {
-            path: "src/moved.rs".into(),
-            line,
-            side,
-        };
+            "@@ -3,2 +10,2 @@\n-x\n+y\n z",
+        ));
+        let at = |path: &str, line| on_diff(&pr, &old_place(path, line));
         // Its removed line, on the old side of the file as named now.
-        assert_eq!(at("src/was.rs", 3, true), Ok(on(3, DiffSide::Left)));
+        assert_eq!(
+            at("src/was.rs", 3),
+            Ok(on("src/moved.rs", 3, DiffSide::Left))
+        );
         // Its unchanged line, on the new number.
-        assert_eq!(at("src/was.rs", 4, true), Ok(on(4, DiffSide::Right)));
+        assert_eq!(
+            at("src/was.rs", 4),
+            Ok(on("src/moved.rs", 11, DiffSide::Right))
+        );
+        // As the agent's copy names it.
+        assert_eq!(
+            at("project/src/was.rs", 3),
+            Ok(on("src/moved.rs", 3, DiffSide::Left))
+        );
         // A plain number names the new version, which has no such path.
-        let why = at("src/was.rs", 3, false).unwrap_err();
-        assert_eq!(why, "not a file this pull request changes");
-        // A file named so now goes first: another may have taken the path.
+        let plain = Place {
+            old: false,
+            ..old_place("src/was.rs", 3)
+        };
+        assert_eq!(
+            on_diff(&pr, &plain),
+            Err("not a file this pull request changes")
+        );
+        // A new file at the former path shows no old line: it doesn't stand
+        // in the way.
         pr.files.push(crate::tui::fixtures::file(
             "src/was.rs",
             revu_pull_requests::domain::FileStatus::Added,
             crate::tui::fixtures::parsed("@@ -0,0 +1,1 @@\n+new"),
         ));
-        let taken = on_diff(
-            &pr,
-            &Place {
-                path: "src/was.rs".into(),
-                line: 3,
-                last: 3,
-                old: true,
-            },
+        assert_eq!(
+            on_diff(&pr, &old_place("src/was.rs", 3)),
+            Ok(on("src/moved.rs", 3, DiffSide::Left))
         );
-        assert!(taken.unwrap_err().starts_with("not on the diff"));
+    }
+
+    #[test]
+    fn an_old_path_two_files_answer_to_is_taken_only_if_one_shows_the_line() {
+        // a.rs renamed to b.rs, and c.rs to a.rs.
+        let mut pr = with_deleted();
+        pr.files
+            .push(renamed("a.rs", "b.rs", "@@ -3,1 +3,1 @@\n-x\n+y"));
+        pr.files
+            .push(renamed("c.rs", "a.rs", "@@ -3,1 +3,1 @@\n-p\n+q"));
+        let why = on_diff(&pr, &old_place("a.rs", 3)).unwrap_err();
+        assert!(
+            why.starts_with("it names two files of this pull request"),
+            "{why}"
+        );
+        // Only b.rs shows old line 3: b.rs it is.
+        pr.files.pop();
+        pr.files
+            .push(renamed("c.rs", "a.rs", "@@ -8,1 +8,1 @@\n-p\n+q"));
+        assert_eq!(
+            on_diff(&pr, &old_place("a.rs", 3)),
+            Ok(on("b.rs", 3, DiffSide::Left))
+        );
+        // Neither shows it.
+        let why = on_diff(&pr, &old_place("a.rs", 5)).unwrap_err();
+        assert!(why.starts_with("not on the diff"), "{why}");
+        // src/old.rs was renamed src/new.rs, whose diff wasn't loaded.
+        assert_eq!(
+            on_diff(&pr, &old_place("src/old.rs", 1)),
+            Err("its diff isn't shown here")
+        );
     }
 
     #[test]
